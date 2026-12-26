@@ -1,6 +1,7 @@
 """在 macOS 或 Linux 上从固定提交构建双架构 Observer 独立宿主。"""
 
 import argparse
+import json
 import os
 import sys
 import tomllib
@@ -59,6 +60,10 @@ def main():
         tools["ld64.lld"] = output("ld64.lld", "--version")
         tools["llvm-lipo"] = output("llvm-lipo", "--version")
         env = environment(work, sdk, args.sysroot.resolve(strict=True))
+    # tauri-build 会按应用配置重新设置 rustc 的部署目标，必须与链接器一致。
+    env["TAURI_CONFIG"] = json.dumps(
+        {"bundle": {"macOS": {"minimumSystemVersion": env["MACOSX_DEPLOYMENT_TARGET"]}}}
+    )
     product = work / "product"
     commit = tomllib.loads(LOCK.read_text())["sources"]["ghrah-monorepo"]
     checkout(args.monorepo, product, commit)
