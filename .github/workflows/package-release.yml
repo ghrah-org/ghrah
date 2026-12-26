@@ -1,0 +1,48 @@
+name: 发布九夏
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'ghrah-org/ghrah' && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 核对发行日期、清单和说明
+        if: github.ref_type == 'tag'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B -c 'from scripts.release import manifest; import os; manifest(os.environ["GITHUB_REF_NAME"])'
+          test -s ".github/release/$GITHUB_REF_NAME.md"
+      - name: 运行发行仓测试
+        run: python3 -B -m unittest discover -s tests
+
+  publish:
+    needs: verify
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 从草稿逐件下载核验并发布预发布版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/release.py "$GITHUB_REF_NAME" --publish "$GITHUB_SHA"
