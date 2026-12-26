@@ -1,18 +1,15 @@
-# 单版候选。公开发布前须由来源仓交付同步后的管理工具。
+# 主发行版的来源提交和离线引导工具摘要。
 python = "3.15.2"
 version = "0.3.0-alpha.1"
-revision = 8
+revision = 9
 layout_sha256 = "243f4d8c75c21668bf7a7d5224159104632d2a1291191c7c62e659588df84add"
 
 [sources]
 ghrah-monorepo = "80264c45b65b25bce60fd081014a4ed370fe25e2"
-mei = "291816ed61f21f74f4fc541711206f9fcf12f639"
-ghrah-toolchain = "294abbe4059ad7bebce0cf91756c106f89542b35"
+mei = "61c820d38d61c657de0f334f64fdad51dd3f27ad"
+ghrah-toolchain = "3bbe8d7e2243cf6827835146e13f2d649c4b74a9"
 
-[local_tools]
-# 仅在临时检出中同步服务管理器导出的运行代核验规则。
-runtime_sha256 = "be11575f569a9c53c0f8e41ad327078e2b738c2a5763c613316f55a55d3c2992"
-original_mei_sha256 = "13f368c5621317a0a6bb9a701ca6a588598d64c2578f1fb5f8a982b942ee5762"
+[tools]
 mei_sha256 = "1c26cd3004dc0bd00390fd0c79fce5dc5068644cf18632905914e9f27f247e55"
 toolchain_sha256 = "5561e9d801d8fb567a28ef9820fa58900e78933b8fd015ffae758b2975bc85e6"
 

@@ -1,4 +1,4 @@
-"""在 Linux 上从固定提交交叉构建 macOS 双架构 Observer 独立宿主。"""
+"""在 macOS 或 Linux 上从固定提交构建双架构 Observer 独立宿主。"""
 
 import argparse
 import os
@@ -35,23 +35,30 @@ def environment(work, sdk, sysroot):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("monorepo", "sdk", "sysroot", "work", "out"):
+    for name in ("monorepo", "work", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    for name in ("sdk", "sysroot"):
+        parser.add_argument("--" + name, type=Path, required=sys.platform != "darwin")
     args = parser.parse_args()
     work = args.work.resolve()
     out = args.out.absolute()
     require(not out.exists() and not out.is_symlink(), "输出目录已存在")
-    sdk = args.sdk.resolve(strict=True)
-    sysroot = args.sysroot.resolve(strict=True)
-    settings = read(sdk / "SDKSettings.json")
-    require(settings["DefaultVariant"] == "macos", "请提供 macOS SDK")
     tools = {
         name: output(name, "--version").splitlines()[0]
-        for name in ("cargo", "clang", "ld64.lld", "rcodesign")
+        for name in ("cargo", "clang", "rcodesign")
     }
-    tools["llvm-lipo"] = output("llvm-lipo", "--version")
     work.mkdir(parents=True)
-    env = environment(work, sdk, sysroot)
+    if sys.platform == "darwin":
+        tools["sdk"] = output("xcrun", "--sdk", "macosx", "--show-sdk-version")
+        env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="12.0")
+    else:
+        sdk = args.sdk.resolve(strict=True)
+        settings = read(sdk / "SDKSettings.json")
+        require(settings["DefaultVariant"] == "macos", "请提供 macOS SDK")
+        tools["sdk"] = settings["DisplayName"]
+        tools["ld64.lld"] = output("ld64.lld", "--version")
+        tools["llvm-lipo"] = output("llvm-lipo", "--version")
+        env = environment(work, sdk, args.sysroot.resolve(strict=True))
     product = work / "product"
     commit = tomllib.loads(LOCK.read_text())["sources"]["ghrah-monorepo"]
     checkout(args.monorepo, product, commit)
@@ -88,7 +95,7 @@ def main():
             "schema": 1,
             "source_commit": commit,
             "version": host["version"],
-            "tools": tools | {"sdk": settings["DisplayName"], "rust": host["rust"]},
+            "tools": tools | {"rust": host["rust"]},
             "scripts": {
                 name: sha(ROOT / "scripts" / name) for name in ("build.py", "macos.py")
             },

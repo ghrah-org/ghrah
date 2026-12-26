@@ -1,10 +1,9 @@
-name: 发布九夏
+name: 构建与发布九夏
 
 on:
   push:
     branches: [main]
-    tags:
-      - '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]'
+    tags: ['[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]']
 
 permissions:
   contents: read
@@ -12,6 +11,12 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
+
+env:
+  UV_VERSION: '0.13.13'
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '4'
+  BASE: .build/ci-run
 
 jobs:
   verify:
@@ -31,18 +36,195 @@ jobs:
       - name: 运行发行仓测试
         run: python3 -B -m unittest discover -s tests
 
-  publish:
+  packages:
     needs: verify
-    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: 从草稿逐件下载核验并发布预发布版
+      - uses: ./.github/actions/source
+        with:
+          scope: sources
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+      - name: 安装隔离构建工具
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap
+          bwrap --unshare-net --ro-bind / / true
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.28.0.tgz -o pnpm.tgz
+          echo '8734f451508621cbcdfb5fe408b2e6057574394f3102d5bbc02184658afe2878a8b5605422fc6d2cbc5eb99fa5435441741c647859f50d84b144847707f3eb26  pnpm.tgz' | sha512sum -c -
+          tar -xzf pnpm.tgz package/pnpm
+          sudo install -m755 package/pnpm /usr/local/bin/pnpm
+          test "$(/usr/local/bin/pnpm --version)" = 12.28.0
+          echo /usr/local/bin >> "$GITHUB_PATH"
+      - name: 按上游锁取回 Linux 和 Windows 的 wheel
+        run: python3.15 -B scripts/ci.py wheels
+      - name: 准备 Python 离线缓存
+        run: python3.15 -B scripts/ci.py warm
+      - name: 准备 Web 离线缓存
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I -B scripts/release.py "$GITHUB_REF_NAME" --publish "$GITHUB_SHA"
+          PNPM_HOME: ${{ runner.temp }}/pnpm-home
+        run: |
+          cd "$BASE/ghrah-monorepo"
+          pnpm_config_store_dir="$PNPM_HOME/store" pnpm install --frozen-lockfile --ignore-scripts
+      - name: 从三个固定提交装配主发行版
+        env:
+          PNPM_HOME: ${{ runner.temp }}/pnpm-home
+        run: |
+          python3.15 -B scripts/ci.py packages 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            tail -40 "$RUNNER_TEMP/build.log" | cut -c1-300 | sed 's/^/::error::/'
+            exit 1
+          }
+          tar -C "$BASE" -czf "$BASE/candidate.tgz" candidate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: |
+            .build/ci-run/candidate.tgz
+            .build/ci-run/inputs.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-native:
+    needs: packages
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: C:\gh
+      - name: Windows x64 离线装配运行时
+        working-directory: C:\gh
+        run: |
+          uv python install 3.15.2
+          $python = uv python find --offline --system 3.15.2
+          tar.exe -xf inputs.zip
+          if ($LASTEXITCODE) { throw '解包失败' }
+          & $python -I -B windows_native.py 2>&1 | Tee-Object -FilePath native.log
+          if ($LASTEXITCODE) {
+            Get-Content native.log -Tail 15 | ForEach-Object { Write-Output "::error::$_" }
+            throw 'Windows 原生装配失败'
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-runtime
+          path: C:\gh\result.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: .build/ci-run
+      - name: 准备 Linux 编译与离线安装依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+          tar -C "$BASE" -xzf "$BASE/candidate.tgz"
+          uv venv --python 3.15.2 "$BASE/tools"
+          uv pip install --python "$BASE/tools/bin/python" --require-hashes -r "$BASE/candidate/tools/requirements.txt"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo fetch --locked --manifest-path "$BASE/ghrah-monorepo/ghrah-observer-tauri/Cargo.toml"
+      - name: 构建 Linux 安装器并复装索引
+        run: python3.15 -B scripts/ci.py linux
+      - name: 冷安装、启动与重复安装
+        run: |
+          export GHRAH_DESKTOP_INSTALLER="$PWD/$BASE/candidate/linux-x86_64/ghrah-desktop.run"
+          uv run --no-project --python 3.15.2 --with pytest python -m pytest --noconftest -o addopts='' -q "$BASE/ghrah-monorepo/ghrah-observer-tauri/tests/test_installer.py::test_cold_install_and_reopen"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux
+          path: |
+            .build/ci-run/candidate/linux-x86_64/ghrah-desktop.run*
+            .build/ci-run/candidate/linux-x86_64/portable/host.json
+            .build/ci-run/candidate/linux-x86_64/portable/release/runtime-plan.json
+            .build/ci-run/candidate/linux-x86_64/portable/toolchain.json
+          if-no-files-found: error
+
+  windows:
+    needs: windows-native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: .build/ci-run
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-runtime
+          path: .build/ci-run
+      - name: 准备 Windows 编译工具
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-mingw-w64-x86-64 nsis
+          tar -C "$BASE" -xzf "$BASE/candidate.tgz"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnu
+          cargo fetch --locked --manifest-path "$BASE/ghrah-monorepo/ghrah-observer-tauri/Cargo.toml"
+      - name: 构建 Windows 安装器并核验跨平台成员
+        run: python3.15 -B scripts/ci.py windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows
+          path: |
+            .build/ci-run/candidate/windows-x86_64/ghrah-desktop-windows-x86_64.exe*
+            .build/ci-run/candidate/windows-x86_64/host.json
+            .build/ci-run/candidate/windows-x86_64/runtime/release/runtime-plan.json
+            .build/ci-run/candidate/windows-x86_64/runtime/toolchain.json
+          if-no-files-found: error
+
+  macos:
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/source
+      - name: 准备两个架构的目标库及签名工具
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          cargo fetch --locked --manifest-path "$BASE/ghrah-monorepo/ghrah-observer-tauri/Cargo.toml"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-aarch64-apple-darwin.tar.gz -o sign.tar.gz
+          echo 'd1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a  sign.tar.gz' | shasum -a 256 -c -
+          tar -xzf sign.tar.gz
+          echo "$RUNNER_TEMP/apple-codesign-0.29.0-aarch64-apple-darwin" >> "$GITHUB_PATH"
+      - name: 构建并校验 macOS 双架构宿主
+        run: |
+          python3.15 -B scripts/macos.py --monorepo "$BASE/ghrah-monorepo" --work "$BASE/mac" --out "$BASE/macos-universal"
+          python3.15 -I -B tests/verify_macos.py "$BASE/macos-universal"
+          export GHRAH_DESKTOP_CLIENTS="$PWD/$BASE"
+          uv run --no-project --python 3.15.2 --with pytest python -m pytest -q --noconftest -o addopts='' "$BASE/ghrah-monorepo/ghrah-observer-tauri/tests/test_clients.py::test_macos_client"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos
+          path: |
+            .build/ci-run/macos-universal/*.zip*
+            .build/ci-run/macos-universal/host.json
+          if-no-files-found: error

@@ -24,7 +24,9 @@ def digest(data):
 
 def libraries(binary, arch):
     lines = subprocess.check_output(
-        ["llvm-objdump", "--macho", f"--arch={arch}", "--dylibs-used", binary],
+        ["otool", "-arch", arch, "-L", binary]
+        if sys.platform == "darwin"
+        else ["llvm-objdump", "--macho", f"--arch={arch}", "--dylibs-used", binary],
         text=True,
     ).splitlines()[1:]
     paths = [line.strip().split(" (", 1)[0] for line in lines]

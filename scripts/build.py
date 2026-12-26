@@ -1,4 +1,4 @@
-"""从固定提交和离线依赖构建本地 ghrah Linux 候选。"""
+"""从固定提交和离线依赖构建 ghrah Linux 候选。"""
 
 import argparse
 import hashlib
@@ -84,9 +84,9 @@ def copy_wheels(source, dest):
 
 
 def bootstrap(work, product, config, tools):
-    """用已锁定的工具依赖引导契约导出，原始仓库保持不变。"""
+    """只读核对服务契约，按上游依赖锁生成引导工具。"""
     mei, chain = work / "mei", work / "ghrah-toolchain"
-    local = config["local_tools"]
+    pins = config["tools"]
     python = work / "env/bin/python"
     run("uv", "venv", "--python", sys.executable, work / "env")
     run(
@@ -116,21 +116,7 @@ def bootstrap(work, product, config, tools):
         chain,
     ]
     env = dict(os.environ, PYTHONPATH=str(manager / "src"))
-    run(*export, "--write", env=env)
     run(*export, env=env)
-    require(
-        output("git", "diff", "--name-only", cwd=mei) == "src/mei/package_runtime.py"
-        and not output("git", "diff", "--name-only", cwd=chain)
-        and sha(mei / "src/mei/package_runtime.py") == local["runtime_sha256"],
-        "管理器导出的改动与固定输入不符",
-    )
-    # 保留旧锁，临时工具链锁只接受已审核的新 wheel 摘要。
-    lock = chain / "uv.lock"
-    original = lock.read_text()
-    require(
-        original.count(local["original_mei_sha256"]) == 1, "工具链中的原始 mei 锁不符"
-    )
-    lock.write_text(original.replace(local["original_mei_sha256"], local["mei_sha256"]))
     run(
         "bash",
         product / "scripts/distribution_release.sh",
@@ -142,14 +128,16 @@ def bootstrap(work, product, config, tools):
     )
     receipt = read(tools / "toolchain.json")
     require(
-        receipt["mei"]["wheel_sha256"] == local["mei_sha256"]
-        and receipt["wheel_sha256"] == local["toolchain_sha256"],
+        receipt["mei"]["wheel_sha256"] == pins["mei_sha256"]
+        and receipt["wheel_sha256"] == pins["toolchain_sha256"],
         "引导工具摘要不符",
     )
-    receipt["local_tools"] = local
-    receipt["mei"]["dirty"] = True
-    receipt["dirty"] = True
-    write(tools / "toolchain.json", receipt)
+    for repo in (product, mei, chain):
+        require(
+            not output("git", "status", "--porcelain", cwd=repo),
+            f"上游检出发生变化 {repo.name}",
+        )
+    require(receipt["lock_sha256"] == sha(chain / "uv.lock"), "上游依赖锁不符")
     run(
         "uv",
         "pip",
@@ -390,7 +378,8 @@ def build(args):
             python, work, product, config, names, out / "receipts"
         )
         profile = assemble(work, product, config, python, names, archives, wheels)
-        desktop(work, product, python, config, args.arch_usr)
+        if not args.packages_only:
+            desktop(work, product, python, config, args.arch_usr)
         shutil.copytree(ROOT / "locks", out / "locks")
         files = [
             p
@@ -426,11 +415,18 @@ def build(args):
             },
         )
         out.rename(dest)
-    print("构建完成", dest / TARGET / "ghrah-desktop.run")
+    print(
+        "构建完成", dest if args.packages_only else dest / TARGET / "ghrah-desktop.run"
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--packages-only",
+        action="store_true",
+        help="仅装配主版，交由平台任务制作安装器",
+    )
     for arg in ("monorepo", "mei", "toolchain", "wheels", "out"):
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument(
