@@ -1,8 +1,8 @@
 """离线检查日期标签、交付文件和发布条件。"""
 
-import hashlib
 import json
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,29 +15,73 @@ class ReleaseTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.data = json.loads(
-            (release.ROOT / ".github/release/2026.12.26.json").read_bytes()
-        )
-        sources = {}
-        for name, item in self.data["assets"].items():
-            file = self.root / name
+        self.commit = "a" * 40
+        self.out = self.root / "out"
+        latest = max((release.ROOT / ".github/release").glob("????.??.??.json"))
+        self.manifest = data = release.manifest(latest.stem)
+        lock = tomllib.loads((release.ROOT / "locks/linux-x86_64.toml").read_text())
+        for system, (name, platform, runtime) in release.PLATFORMS.items():
+            folder = self.root / system
+            folder.mkdir()
+            file = folder / name
             file.write_bytes(name.encode())
-            item.update(size=file.stat().st_size, sha256=release.checksum(file))
-            sources[name] = file
-        out = self.root / "out"
-        release.prepare(self.data, sources, out)
-        self.sources = sources
-        self.files = {i: p.read_bytes() for i, p in enumerate(sorted(out.iterdir()))}
+            (folder / (name + ".sha256")).write_text(
+                f"{release.checksum(file)}  {name}\n"
+            )
+            host = folder / ("portable/host.json" if system == "linux" else "host.json")
+            host.parent.mkdir(exist_ok=True)
+            host.write_text(
+                json.dumps(
+                    {
+                        "host": "ghrah-observer-tauri",
+                        "dirty": False,
+                        "version": data["version"],
+                        "platform": platform,
+                        "source_commit": data["sources"]["ghrah-monorepo"],
+                    }
+                )
+            )
+            if not runtime:
+                continue
+            base = folder / runtime
+            (base / "release").mkdir(parents=True)
+            (base / "toolchain.json").write_text(
+                json.dumps(
+                    {
+                        "commit": data["sources"]["ghrah-toolchain"],
+                        "wheel_sha256": lock["tools"]["toolchain_sha256"],
+                        "mei": {
+                            "commit": data["sources"]["mei"],
+                            "wheel_sha256": lock["tools"]["mei_sha256"],
+                        },
+                    }
+                )
+            )
+            profile = {
+                "id": "ghrah",
+                "version": data["version"],
+                "revision": data["revision"],
+                "target": platform,
+                "sha256": "b" * 64,
+            }
+            members = [
+                {"id": k, "version": v, "revision": r}
+                for k, (v, r) in data["members"].items()
+            ]
+            (base / "release/runtime-plan.json").write_text(
+                json.dumps(
+                    {"assembly": {"profile": profile, "lock": {"members": members}}}
+                )
+            )
+        self.data = release.prepare(data, self.root, self.out, self.commit)
         self.assets = [
             {
                 "name": file.name,
-                "id": i,
                 "state": "uploaded",
-                "digest": "sha256:" + hashlib.sha256(self.files[i]).hexdigest(),
+                "digest": "sha256:" + release.checksum(file),
             }
-            for i, file in enumerate(sorted(out.iterdir()))
+            for file in self.out.iterdir()
         ]
-        self.commit = "a" * 40
         self.draft = {
             "tag_name": self.data["tag"],
             "draft": True,
@@ -57,10 +101,24 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.manifest(tag)
 
-    def test_changed_installer(self):
-        self.sources[release.LINUX].write_bytes(b"other")
-        with self.assertRaisesRegex(ValueError, "已验收"):
-            release.prepare(self.data, self.sources, self.root / "other")
+    def test_changed_installer_or_commit(self):
+        with self.assertRaises(ValueError):
+            release.verify(self.manifest, self.out, "c" * 40)
+        (self.out / release.WINDOWS).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            release.verify(self.manifest, self.out, self.commit)
+
+    def test_reject_different_members_or_checksum(self):
+        with self.assertRaisesRegex(ValueError, "运行组件"):
+            release.prepare(
+                self.manifest | {"members": {}},
+                self.root,
+                self.root / "bad",
+                self.commit,
+            )
+        (self.root / "macos" / release.MAC).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            release.prepare(self.manifest, self.root, self.root / "bad", self.commit)
 
     def test_reject_missing_extra_or_changed_asset(self):
         for assets in (
@@ -81,58 +139,41 @@ class ReleaseTests(unittest.TestCase):
                 ) as api,
                 self.assertRaises(ValueError),
             ):
-                release.publish(self.data, self.commit)
+                release.publish(self.data, self.commit, self.out)
             self.assertEqual(api.call_count, 2)
 
-    def download(self, command, stdout, check):
-        self.assertTrue(check)
-        stdout.write(self.files[int(command[2].split("/")[-1])])
-
-    def test_corrupt_download_blocks_publish(self):
-        self.files[0] = b"changed"
-        with (
-            patch.object(
-                release, "api", side_effect=[{"sha": self.commit}, [[self.draft]]]
-            ) as api,
-            patch.object(release.subprocess, "run", self.download),
-            self.assertRaisesRegex(ValueError, "下载"),
-        ):
-            release.publish(self.data, self.commit)
-        self.assertEqual(api.call_count, 2)
-
-    def test_publish_only_after_recheck(self):
-        inputs = self.draft | {
-            "assets": [a for a in self.assets if a["name"] in self.sources]
-        }
-        uploads = {}
-
-        def invoke(command, check, stdout=None):
-            if command[1] == "api":
-                self.download(command, stdout, check)
-            else:
-                self.assertEqual(
-                    command[:4], ["gh", "release", "upload", self.data["tag"]]
-                )
-                uploads.update({path.name: path.read_bytes() for path in command[4:-2]})
-
-        result = self.draft | {"draft": False, "prerelease": True, "html_url": "test"}
+    def test_reject_changed_tag_before_publish(self):
+        ref = {"sha": self.commit}
         with (
             patch.object(
                 release,
                 "api",
-                side_effect=[
-                    {"sha": self.commit},
-                    [[inputs]],
-                    self.draft,
-                    {"sha": self.commit},
-                    result,
-                ],
+                side_effect=[ref, [[self.draft]], self.draft, {"sha": "c" * 40}],
             ) as api,
-            patch.object(release.subprocess, "run", invoke),
-            patch("builtins.print"),
+            self.assertRaisesRegex(ValueError, "标签已改变"),
         ):
-            release.publish(self.data, self.commit)
-        self.assertEqual(api.call_count, 5)
-        self.assertEqual(uploads, release.metadata(self.data))
-        self.assertIn("PATCH", api.call_args.args)
-        self.assertIn("prerelease=true", api.call_args.args)
+            release.publish(self.data, self.commit, self.out)
+        self.assertEqual(api.call_count, 4)
+
+    def test_publish_only_after_recheck(self):
+        result = self.draft | {"draft": False, "prerelease": True, "html_url": "test"}
+        ref = {"sha": self.commit}
+        for new in (True, False):
+            draft = self.draft | {"assets": [] if new else self.assets[:2]}
+            calls = [ref, [], draft] if new else [ref, [[draft]]]
+            with (
+                patch.object(
+                    release, "api", side_effect=calls + [self.draft, ref, result]
+                ) as api,
+                patch.object(release.subprocess, "run") as upload,
+                patch("builtins.print"),
+            ):
+                release.publish(self.data, self.commit, self.out)
+            command = upload.call_args.args[0]
+            self.assertEqual(command[:4], ["gh", "release", "upload", self.data["tag"]])
+            self.assertEqual(
+                {p.name for p in command[4:-2]},
+                {a["name"] for a in self.assets if a not in draft["assets"]},
+            )
+            self.assertIn("PATCH", api.call_args.args)
+            self.assertIn("prerelease=true", api.call_args.args)

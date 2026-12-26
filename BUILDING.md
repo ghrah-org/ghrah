@@ -4,38 +4,29 @@
 
 ## 按日期发布
 
-安装包先在各自的构建环境制作并验收。推送到主分支时，[发布工作流](.github/workflows/package-release.yml)只运行测试。推送日期标签时，工作流读取同一提交中的清单，下载草稿附件，逐件核对原始字节，再生成校验文件和 `release.json`，发布为 GitHub 预发布版。它不会在 GitHub 上重新编译已验收的安装器。
+[构建工作流](.github/workflows/package-release.yml) 在 `main` 上从源码构建和验收。[发布工作流](.github/workflows/publish.yml) 只在新建日期标签时运行。标签必须指向已经通过构建的同一提交。两次工作流之间通过 GitHub Actions 中的 `release` 制品传递原始文件，保留 14 天。
 
-1. 为新日期建立 `.github/release/YYYY.MM.DD.json` 和同名的 Markdown 说明。参考 [2026.12.26 清单](.github/release/2026.12.26.json)和[发行说明](.github/release/2026.12.26.md)。用原始回执核对来源、修订、文件长度和 SHA-256。提交并推送发行仓的主分支。
-2. 在干净的发行提交上运行以下命令。先在本地准备交付文件，再用已登录的 GitHub CLI 将原始安装器上传到同名草稿。若当期不提供 macOS，清单和命令均省去 ZIP。
+1. 更新[来源锁](locks/linux-x86_64.toml)、两平台的 wheel 清单和日期清单，同步构建工作流中的 `RELEASE_DATE`。参考 [2026.12.26 清单](.github/release/2026.12.26.json)和[发行说明](.github/release/2026.12.26.md)。每个成员按版本、修订的顺序列出。
+2. 签名提交并推送到 `main`。工作流检出来源锁中的三个提交，用[受信公钥](.github/release/sources.asc)验签，按上游锁下载并核对依赖。上游工作树保持干净。组件修订由发行仓单独记录。
+3. 检查三个平台的构建和验收结果。Linux 验证冷安装、启动和重复安装。Windows 机器离线装配运行环境，Linux 机器交叉编译宿主并生成 NSIS 安装器。macOS 机器构建双架构宿主并校验系统库及临时签名。汇总作业核对来源、成员和文件摘要，将安装器、ZIP、三个校验文件和 `release.json` 作为一批交付。
+4. 确认所需的实机验收已经完成，在通过构建的提交上签名并推送日期标签。下列命令将触发公开预发布。
 
 ```sh
 tag=2026.12.26
-out=".build/release-$tag"
-uv run --no-project --offline --python 3.15.2 python -B scripts/release.py "$tag" --out "$out"
-gh release create "$tag" --draft --prerelease --target "$(git rev-parse HEAD)" \
-  --title "九夏 ghrah $tag" --notes-file ".github/release/$tag.md" \
-  "$out/ghrah-desktop.run" "$out/ghrah-desktop-windows-x86_64.exe" \
-  "$out/ghrah-observer-macos-universal.zip"
-```
-
-3. 确认草稿的目标提交和附件无误后，签名并推送日期标签。下列命令将触发对外发布。
-
-```sh
 git tag -s "$tag" -m "九夏 ghrah $tag"
 git push origin "refs/tags/$tag"
 ```
 
-工作流只接受真实日历日期。标签、提交、来源、附件集合或摘要不匹配时停止发布。若上传中断，补齐同一草稿后重试失败的作业。工作流不会覆盖已公开的版本，也不会移动标签。
+发布作业再次核对日期、提交、清单和文件摘要，创建同名草稿并上传文件。GitHub 返回的七个附件摘要全部匹配后才公开。上传中断时可重试失败的作业，只补充缺失的文件。已有附件不匹配、版本已公开或标签移动时停止发布。
 
 ## 本地构建
 
 在发行仓根目录执行。三个仓库参数指定本地 Git 对象来源，脚本按[来源锁](locks/linux-x86_64.toml)独立检出并验签。提供方工作树中的改动不会进入构建。输出目录必须尚不存在。
 
-准备 uv 管理的独立 CPython 3.15.2、支持 `clone --revision` 的 Git、签名公钥、Bash、jq、Node 26、pnpm 12、Rust、C 编译器、pkg-config、GTK 3、WebKitGTK 4.1 和 libsoup 3。构建使用本机预热的 uv、pnpm、Cargo 离线缓存。另需提供[运行依赖清单](locks/linux-x86_64.sha256)列出的 48 个 Linux wheel，名称与摘要必须匹配。
+准备 uv 管理的独立 CPython 3.15.2、支持 `clone --revision` 的 Git、签名公钥、Bash、Bubblewrap、jq、Node 26、pnpm 12、Rust、C 编译器、pkg-config、GTK 3、WebKitGTK 4.1 和 libsoup 3。构建使用本机预热的 uv、pnpm、Cargo 离线缓存。另需提供[运行依赖清单](locks/linux-x86_64.sha256)列出的 48 个 Linux wheel，名称与摘要必须匹配。
 
 ```sh
-out=dist/ghrah-0.3.0-alpha.1-r8
+out=dist/ghrah-0.3.0-alpha.1-r9
 uv run --no-project --offline --python 3.15.2 python scripts/build.py \
   --monorepo "$MONOREPO" --mei "$MEI" --toolchain "$TOOLCHAIN" \
   --wheels "$WHEELS" --out "$out"
@@ -68,7 +59,7 @@ uv run --no-project --offline --python 3.15.2 python -m unittest discover -s tes
 ```sh
 uv run --offline --no-project --python 3.15.2 python -B scripts/windows.py \
   --candidate "$out" --monorepo "$MONOREPO" --dependencies "$WINDOWS_DEPS" \
-  --work .build/windows-r8 --out "$out/windows-x86_64" --ssh windows
+  --work .build/windows-r9 --out "$out/windows-x86_64" --ssh windows
 uv run --offline --no-project --python 3.15.2 python -I -B tests/verify_windows.py "$out"
 (cd "$out/windows-x86_64" && sha256sum -c ghrah-desktop-windows-x86_64.exe.sha256)
 ```
@@ -87,7 +78,7 @@ uv run --offline --no-project --python 3.15.2 python -I -B tests/verify_windows.
 
 ## macOS 双架构独立宿主
 
-试装包 `ghrah-observer-macos-universal.zip` 包含一份同时支持 Apple Silicon 和 Intel 的 `ghrah Observer.app`，最低系统版本为 macOS 12.0。它只包含桌面窗口和本机连接功能，未附带 ghrah 运行环境。试装包使用临时签名，未经 Developer ID 签名或 Apple 公证，系统可能阻止打开。尚未在 Mac 上运行。
+试装包 `ghrah-observer-macos-universal.zip` 包含一份同时支持 Apple Silicon 和 Intel 的 `ghrah Observer.app`，最低系统版本为 macOS 12.0。它只包含桌面窗口和本机连接功能，未附带 ghrah 运行环境。试装包使用临时签名，未经 Developer ID 签名或 Apple 公证，系统可能阻止打开。尚未在 Mac 上试用图形界面。
 
 试用时核对 ZIP 的 SHA-256，解压并将应用拖入「应用程序」。首次打开可检查「桌面宿主已就绪」页面、架构、图标和窗口缩放。若系统拦截，记录原始提示。完整桌面需要已有的本机实例，通过「桌面」菜单的「连接本机实例」连接。
 
@@ -114,7 +105,3 @@ GHRAH_DESKTOP_CLIENTS="$(realpath "$out/..")" python -I -B -m pytest -q \
 ```
 
 向试用者提供 ZIP 和对应的 `.sha256` 文件。保留 `candidate.json` 和 `host.json` 以核对构建脚本、工具版本、来源提交和应用文件。
-
-## 本地候选的限制
-
-本批次使用固定的服务管理器导出工具，在临时检出中同步 mei 的运行代核验规则，并核对工具链中对应 wheel 的新摘要。相关差异记入 `tools/toolchain.json`。对字节或精确依赖发生变化的包，单独分配本地修订。正式发布前需由相应源码仓接管这些变更并重新验收。

@@ -4,3 +4,4 @@
   - 首次从固定提交构建 ghrah 主发行版，生成 Linux x86_64 一键安装整包
   - 生成 Windows x64 一键安装整包，实机验证修订 7 升级到修订 8 后保留用户数据和配置，重复安装不重启后台服务
   - 在 Linux 上构建 macOS 12 及以上的 Observer 独立宿主，完成 Apple Silicon 和 Intel 双架构的静态校验，待 Mac 实机试用
+  - 修订 9 更新 mei、ghrah-toolchain 和平台依赖锁，GitHub Actions 从签名源码构建三平台制品并按日期标签发布

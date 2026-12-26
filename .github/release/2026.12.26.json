@@ -1,24 +1,52 @@
 {
   "tag": "2026.12.26",
   "version": "0.3.0-alpha.1",
-  "revision": 8,
+  "revision": 9,
   "sources": {
     "ghrah-monorepo": "80264c45b65b25bce60fd081014a4ed370fe25e2",
-    "mei": "291816ed61f21f74f4fc541711206f9fcf12f639",
-    "ghrah-toolchain": "294abbe4059ad7bebce0cf91756c106f89542b35"
+    "mei": "61c820d38d61c657de0f334f64fdad51dd3f27ad",
+    "ghrah-toolchain": "3bbe8d7e2243cf6827835146e13f2d649c4b74a9"
   },
-  "assets": {
-    "ghrah-desktop.run": {
-      "size": 134018266,
-      "sha256": "46a258ee7cb7170c38fe2c66441553f1e8fa830927aa7ce044aacff1e7f79f11"
-    },
-    "ghrah-desktop-windows-x86_64.exe": {
-      "size": 51780344,
-      "sha256": "a3e530aad7ebf353690b44f58ce73f842b8cab5cc0dfdd9df3d5bf31033c39eb"
-    },
-    "ghrah-observer-macos-universal.zip": {
-      "size": 6538739,
-      "sha256": "ed98bfa2c5ed8a33ee8df42f93ef82b1be81847c4ba5f10d64334e94b9ea8370"
-    }
+  "members": {
+    "agentconf-settings-web": [
+      "0.3.0-alpha.0",
+      3
+    ],
+    "core-ability-web": [
+      "0.3.0-alpha.0",
+      3
+    ],
+    "ghrah-agentconf-client": [
+      "0.3.0-alpha.0",
+      3
+    ],
+    "ghrah-core": [
+      "0.3.0-alpha.0",
+      4
+    ],
+    "ghrah-kernel": [
+      "0.1.0-alpha.0",
+      4
+    ],
+    "ghrah-observer": [
+      "0.3.0-alpha.0",
+      4
+    ],
+    "ghrah-observer-backend": [
+      "0.1.0-alpha.0",
+      6
+    ],
+    "ghrah-service-manager": [
+      "0.1.0-alpha.0",
+      5
+    ],
+    "ghrah-subject": [
+      "0.3.0-alpha.0",
+      4
+    ],
+    "subject-project-web": [
+      "0.3.0-alpha.0",
+      4
+    ]
   }
 }

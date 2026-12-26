@@ -7,7 +7,6 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 import tomllib
 from pathlib import Path
 
@@ -27,11 +26,8 @@ def manifest(tag):
         data[key] != lock[key] for key in ("version", "revision", "sources")
     ):
         raise ValueError("发布清单与标签或来源锁不一致")
-    if set(data["assets"]) not in ({LINUX, WINDOWS}, {LINUX, WINDOWS, MAC}):
-        raise ValueError("发布清单含未批准文件或缺少整包")
-    for item in data["assets"].values():
-        if item["size"] <= 0 or not re.fullmatch("[a-f0-9]{64}", item["sha256"]):
-            raise ValueError("制品大小或摘要无效")
+    if not data["members"]:
+        raise ValueError("发行清单缺少运行组件")
     return data
 
 
@@ -47,26 +43,104 @@ def metadata(data):
     } | {"release.json": (json.dumps(data, indent=2) + "\n").encode()}
 
 
-def prepare(data, sources, out):
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+PLATFORMS = {
+    "linux": (LINUX, "linux-x86_64", "portable"),
+    "windows": (WINDOWS, "windows-x86_64", "runtime"),
+    "macos": (MAC, "darwin-universal", None),
+}
+
+
+def prepare(data, root, out, commit):
     if out.exists() or out.is_symlink():
         raise ValueError("请指定尚不存在的交付目录")
-    for name, item in data["assets"].items():
-        path = sources[name]
+    lock = tomllib.loads((ROOT / "locks/linux-x86_64.toml").read_text())
+    assets = {}
+    profiles = {}
+    for system, (name, platform, runtime) in PLATFORMS.items():
+        folder = root / system
+        host = read(
+            folder / ("portable/host.json" if system == "linux" else "host.json")
+        )
         if (
-            not path.is_file()
-            or path.is_symlink()
-            or path.stat().st_size != item["size"]
-            or checksum(path) != item["sha256"]
+            host["platform"] != platform
+            or host["version"] != data["version"]
+            or host["source_commit"] != data["sources"]["ghrah-monorepo"]
+            or host["dirty"] is not False
+            or host["host"] != "ghrah-observer-tauri"
         ):
-            raise ValueError(f"制品不符合已验收的清单 {name}")
+            raise ValueError(f"宿主来源或版本不符 {name}")
+        if runtime:
+            tools = read(folder / runtime / "toolchain.json")
+            if (
+                tools["commit"] != data["sources"]["ghrah-toolchain"]
+                or tools["mei"]["commit"] != data["sources"]["mei"]
+                or tools["wheel_sha256"] != lock["tools"]["toolchain_sha256"]
+                or tools["mei"]["wheel_sha256"] != lock["tools"]["mei_sha256"]
+                or tools.get("dirty")
+                or tools["mei"].get("dirty")
+            ):
+                raise ValueError(f"工具链来源不符 {name}")
+            plan = read(folder / runtime / "release/runtime-plan.json")
+            profile = plan["assembly"]["profile"]
+            members = {
+                item["id"]: [item["version"], item["revision"]]
+                for item in plan["assembly"]["lock"]["members"]
+            }
+            if (
+                profile["id"] != "ghrah"
+                or profile["target"] != platform
+                or profile["version"] != data["version"]
+                or profile["revision"] != data["revision"]
+                or len(members) != len(plan["assembly"]["lock"]["members"])
+                or members != data["members"]
+            ):
+                raise ValueError(f"运行组件或主版修订不符 {name}")
+            profiles[platform] = profile["sha256"]
+        path = folder / name
+        digest = checksum(path)
+        if (
+            path.is_symlink()
+            or not path.stat().st_size
+            or (folder / (name + ".sha256")).read_text().split() != [digest, name]
+        ):
+            raise ValueError(f"原始制品摘要不符 {name}")
+        assets[name] = {"size": path.stat().st_size, "sha256": digest}
+    receipt = data | {"commit": commit, "profiles": profiles, "assets": assets}
     out.mkdir(parents=True)
-    for name, item in data["assets"].items():
-        dest = out / name
-        shutil.copyfile(sources[name], dest)
-        if checksum(dest) != item["sha256"]:
-            raise ValueError(f"复制过程中制品发生变化 {name}")
-    for name, content in metadata(data).items():
+    for system, (name, _, _) in PLATFORMS.items():
+        shutil.copyfile(root / system / name, out / name)
+    for name, content in metadata(receipt).items():
         (out / name).write_bytes(content)
+    return verify(data, out, commit)
+
+
+def verify(data, folder, commit):
+    receipt = read(folder / "release.json")
+    if (
+        any(receipt[k] != v for k, v in data.items())
+        or receipt["commit"] != commit
+        or set(receipt["assets"]) != {LINUX, WINDOWS, MAC}
+    ):
+        raise ValueError("制品回执与发行提交或清单不符")
+    files = metadata(receipt)
+    if {p.name for p in folder.iterdir()} != files.keys() | receipt["assets"].keys():
+        raise ValueError("交付文件集合不符")
+    for name, info in receipt["assets"].items():
+        path = folder / name
+        if (
+            path.is_symlink()
+            or path.stat().st_size != info["size"]
+            or checksum(path) != info["sha256"]
+        ):
+            raise ValueError(f"交付文件摘要不符 {name}")
+    for name, content in files.items():
+        if (folder / name).read_bytes() != content:
+            raise ValueError(f"校验文件不符 {name}")
+    return receipt
 
 
 def api(endpoint, *options):
@@ -82,7 +156,7 @@ def check_assets(data, remote, *, complete=True):
     names = {item["name"] for item in remote}
     if (
         len(names) != len(remote)
-        or not originals.keys() <= names <= expected.keys()
+        or not names <= expected.keys()
         or (complete and names != expected.keys())
     ):
         raise ValueError("草稿文件集合与发布清单不符")
@@ -96,50 +170,40 @@ def check_assets(data, remote, *, complete=True):
     return expected
 
 
-def publish(data, commit):
+def publish(data, commit, folder):
     tag = data["tag"]
     repo = "repos/ghrah-org/ghrah"
     if api(f"{repo}/commits/{tag}")["sha"] != commit:
         raise ValueError("远端标签与本次工作流提交不符")
     pages = api(f"{repo}/releases?per_page=100", "--paginate", "--slurp")
     matches = [r for page in pages for r in page if r["tag_name"] == tag]
+    if not matches:
+        matches = [
+            api(
+                f"{repo}/releases",
+                "-f",
+                f"tag_name={tag}",
+                "-f",
+                f"target_commitish={commit}",
+                "-F",
+                "draft=true",
+                "-F",
+                "prerelease=true",
+            )
+        ]
     if len(matches) != 1 or not matches[0]["draft"]:
         raise ValueError("需要唯一的同名草稿，禁止覆盖已发布版本")
     draft = matches[0]
     if draft["target_commitish"] != commit:
         raise ValueError("草稿指向了不同的发行提交")
     expected = check_assets(data, draft["assets"], complete=False)
-    with tempfile.TemporaryDirectory() as folder:
-        for asset in draft["assets"]:
-            name = asset["name"]
-            path = Path(folder) / name
-            with path.open("xb") as stream:
-                subprocess.run(
-                    [
-                        "gh",
-                        "api",
-                        f"{repo}/releases/assets/{asset['id']}",
-                        "-H",
-                        "Accept: application/octet-stream",
-                    ],
-                    stdout=stream,
-                    check=True,
-                )
-            if checksum(path) != expected[name]:
-                raise ValueError(f"从草稿下载的文件摘要不一致 {name}")
-            print("校验通过", name)
-        # 重试时只补齐缺少的校验文件，已有附件不覆盖。
-        missing = []
-        for name, content in metadata(data).items():
-            path = Path(folder) / name
-            if not path.exists():
-                path.write_bytes(content)
-                missing.append(path)
-        if missing:
-            subprocess.run(
-                ["gh", "release", "upload", tag, *missing, "--repo", "ghrah-org/ghrah"],
-                check=True,
-            )
+    existing = {asset["name"] for asset in draft["assets"]}
+    missing = [folder / name for name in expected if name not in existing]
+    if missing:
+        subprocess.run(
+            ["gh", "release", "upload", tag, *missing, "--repo", "ghrah-org/ghrah"],
+            check=True,
+        )
     endpoint = f"{repo}/releases/{draft['id']}"
     latest = api(endpoint)
     if (
@@ -176,25 +240,17 @@ def publish(data, commit):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
-    parser.add_argument("--dist", type=Path, default=ROOT / "dist")
+    parser.add_argument("commit")
+    parser.add_argument("--dist", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=Path)
-    mode.add_argument("--publish", metavar="COMMIT")
+    mode.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     data = manifest(args.tag)
     if args.publish:
-        publish(data, args.publish)
-        return
-    version = data["version"]
-    product = args.dist / f"ghrah-{version}-r{data['revision']}"
-    source = data["sources"]["ghrah-monorepo"][:8]
-    mac = args.dist / f"ghrah-observer-{version}-{source}"
-    sources = {
-        LINUX: product / "linux-x86_64" / LINUX,
-        WINDOWS: product / "windows-x86_64" / WINDOWS,
-        MAC: mac / "macos-universal" / MAC,
-    }
-    prepare(data, sources, args.out)
+        publish(verify(data, args.dist, args.commit), args.commit, args.dist)
+    else:
+        prepare(data, args.dist, args.out, args.commit)
 
 
 if __name__ == "__main__":

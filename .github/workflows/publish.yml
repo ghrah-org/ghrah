@@ -1,0 +1,58 @@
+name: 按日期发布九夏
+
+on:
+  push:
+    tags: ['[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]']
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  locate:
+    if: github.repository == 'ghrah-org/ghrah' && github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.lookup.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 查找同一提交在 main 上通过验收的构建
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B -c 'from scripts.release import manifest; import os; manifest(os.environ["GITHUB_REF_NAME"])'
+          test -s ".github/release/$GITHUB_REF_NAME.md"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/package-release.yml/runs?branch=main&event=push&status=success&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0].id // empty')
+          [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::没有同一提交的成功构建"; exit 1; }
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: locate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.locate.outputs.run }}
+          name: release
+          path: .build/release
+      - name: 校验回执并以原始字节发布预发布版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py "$GITHUB_REF_NAME" "$GITHUB_SHA" --dist .build/release --publish

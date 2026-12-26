@@ -14,7 +14,7 @@
 | Linux x86_64 | `ghrah-desktop.run` | 在下载目录运行 `chmod +x ghrah-desktop.run`，再运行 `./ghrah-desktop.run` |
 | macOS 12 及以上 | `ghrah-observer-macos-universal.zip` | 解压后将 `ghrah Observer.app` 拖入「应用程序」 |
 
-Windows 和 Linux 整包包含 ghrah 运行环境。升级前请保存工作并关闭桌面。Windows 请选择原安装目录，Linux 请先停止已有实例。
+Windows 和 Linux 整包包含 ghrah 运行环境。Windows 需要 WebView2，Linux 需要系统提供 GTK 3、WebKitGTK 4.1 和 libsoup 3。升级前请保存工作并关闭桌面。Windows 请选择原安装目录，Linux 请先停止已有实例。
 
 macOS 试用包仅含 Observer 桌面宿主，支持 Apple Silicon 和 Intel。使用完整桌面需要连接已有的本机实例。
 
