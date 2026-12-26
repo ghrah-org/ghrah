@@ -18,6 +18,10 @@ env:
   CARGO_BUILD_JOBS: '4'
   BASE: .build/ci-run
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   verify:
     if: github.repository == 'ghrah-org/ghrah' && !github.event.deleted && !github.event.forced
@@ -55,13 +59,20 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y bubblewrap
-          bwrap --unshare-net --ro-bind / / true
+          if ! bwrap --unshare-net --ro-bind / / true; then
+            # Ubuntu 24.04 对用户命名空间有限制，仅给系统 bwrap 声明此能力。
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              'profile ghrah-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo apparmor_parser -r
+            bwrap --unshare-net --ro-bind / / true
+          fi
+      - name: 校验并安装 pnpm
+        run: |
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.28.0.tgz -o pnpm.tgz
           echo '8734f451508621cbcdfb5fe408b2e6057574394f3102d5bbc02184658afe2878a8b5605422fc6d2cbc5eb99fa5435441741c647859f50d84b144847707f3eb26  pnpm.tgz' | sha512sum -c -
           tar -xzf pnpm.tgz package/pnpm
           sudo install -m755 package/pnpm /usr/local/bin/pnpm
-          test "$(/usr/local/bin/pnpm --version)" = 12.28.0
+          /usr/local/bin/pnpm --version | grep -Fx 12.28.0
           echo /usr/local/bin >> "$GITHUB_PATH"
       - name: 按上游锁取回 Linux 和 Windows 的 wheel
         run: python3.15 -B scripts/ci.py wheels
@@ -72,7 +83,10 @@ jobs:
           PNPM_HOME: ${{ runner.temp }}/pnpm-home
         run: |
           cd "$BASE/ghrah-monorepo"
-          pnpm_config_store_dir="$PNPM_HOME/store" pnpm install --frozen-lockfile --ignore-scripts
+          pnpm_config_store_dir="$PNPM_HOME/store" pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/step.log" || {
+            tail -18 "$RUNNER_TEMP/step.log" | cut -c1-300 | sed 's/^/::error::/'
+            exit 1
+          }
       - name: 从三个固定提交装配主发行版
         env:
           PNPM_HOME: ${{ runner.temp }}/pnpm-home
@@ -105,6 +119,7 @@ jobs:
           name: packages
           path: C:\gh
       - name: Windows x64 离线装配运行时
+        shell: pwsh
         working-directory: C:\gh
         run: |
           uv python install 3.15.2
@@ -146,7 +161,11 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo fetch --locked --manifest-path "$BASE/ghrah-monorepo/ghrah-observer-tauri/Cargo.toml"
       - name: 构建 Linux 安装器并复装索引
-        run: python3.15 -B scripts/ci.py linux
+        run: |
+          python3.15 -B scripts/ci.py linux 2>&1 | tee "$RUNNER_TEMP/step.log" || {
+            tail -18 "$RUNNER_TEMP/step.log" | cut -c1-300 | sed 's/^/::error::/'
+            exit 1
+          }
       - name: 冷安装、启动与重复安装
         run: |
           export GHRAH_DESKTOP_INSTALLER="$PWD/$BASE/candidate/linux-x86_64/ghrah-desktop.run"
@@ -186,7 +205,11 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnu
           cargo fetch --locked --manifest-path "$BASE/ghrah-monorepo/ghrah-observer-tauri/Cargo.toml"
       - name: 构建 Windows 安装器并核验跨平台成员
-        run: python3.15 -B scripts/ci.py windows
+        run: |
+          python3.15 -B scripts/ci.py windows 2>&1 | tee "$RUNNER_TEMP/step.log" || {
+            tail -18 "$RUNNER_TEMP/step.log" | cut -c1-300 | sed 's/^/::error::/'
+            exit 1
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows
