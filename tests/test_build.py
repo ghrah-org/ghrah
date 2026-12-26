@@ -1,0 +1,83 @@
+"""发行范围和制品完整性回归，不需要本机源码仓。"""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts import build
+
+
+class BuildTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.layout = self.root / "packages.toml"
+        self.layout.write_text('id="ghrah"\nversion="1"\nmembers=["ghrah-core"]\n')
+        self.config = {"version": "1", "layout_sha256": build.sha(self.layout)}
+
+    def test_selected_layout(self):
+        self.assertEqual(build.declaration(self.layout, self.config), {"ghrah-core"})
+
+    def test_example_with_same_members(self):
+        self.layout.write_text(
+            self.layout.read_text().replace('"ghrah"', '"subject-abilities"')
+        )
+        self.config["layout_sha256"] = build.sha(self.layout)
+        with self.assertRaisesRegex(ValueError, "主版身份"):
+            build.declaration(self.layout, self.config)
+
+    def test_changed_layout(self):
+        self.layout.write_text(self.layout.read_text() + 'boot=["example"]\n')
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            build.declaration(self.layout, self.config)
+
+    def test_duplicate_and_example_members(self):
+        for extra in ("ghrah-core", "ghrah-minimal-agent", "ghrah-agent-room-example"):
+            self.layout.write_text(
+                f'id="ghrah"\nversion="1"\nmembers=["ghrah-core","{extra}"]\n'
+            )
+            self.config["layout_sha256"] = build.sha(self.layout)
+            with self.assertRaisesRegex(ValueError, "成员"):
+                build.declaration(self.layout, self.config)
+
+    def test_corrupt_wheel(self):
+        lock = self.root / "wheels.sha256"
+        wheel = self.root / "test.whl"
+        wheel.write_bytes(b"original")
+        lock.write_text(f"{build.sha(wheel)}  test.whl\n")
+        wheel.write_bytes(b"unexpected")
+        with (
+            patch.object(build, "WHEELS", lock),
+            self.assertRaisesRegex(ValueError, "摘要"),
+        ):
+            build.copy_wheels(self.root, self.root / "out")
+
+    def test_exact_index(self):
+        pool = self.root / "pool"
+        pool.mkdir()
+        digest = build.sha(self.layout)
+        archive = pool / f"{digest}.ghpkg"
+        archive.write_bytes(self.layout.read_bytes())
+        item = {
+            "id": "ghrah",
+            "target": build.TARGET,
+            "sha256": digest,
+            "yanked": False,
+        }
+        for items in (
+            [],
+            [item, item],
+            [item, dict(item, id="agent-room")],
+            [dict(item, target="windows-x86_64")],
+            [dict(item, yanked=True)],
+        ):
+            build.write(self.root / "index.json", {"packages": items})
+            with self.assertRaises(ValueError):
+                build.check_index(self.root, {"ghrah"})
+        build.write(self.root / "index.json", {"packages": [item]})
+        self.assertEqual(build.check_index(self.root, {"ghrah"}), [item])
+        archive.write_bytes(b"broken")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            build.check_index(self.root, {"ghrah"})
