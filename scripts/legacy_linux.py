@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+"""从冻结的旧源码中调用装配函数，不执行其用户安装器生成步骤。"""
+
+import argparse
+import json
+import platform
+import runpy
+import shutil
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("product", "host", "release", "tools", "wheels", "uv", "out"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    args = parser.parse_args()
+    scripts = args.product / "ghrah-observer-tauri/packaging"
+    old = runpy.run_path(str(scripts / "bundle.py"))
+    digest = old["_digest"]
+    root = args.out / "portable"
+    args.out.mkdir()
+    root.mkdir()
+    old["_host"](args.host, root)
+    old["_release"](args.release, root)
+    old["_bootstrap"](root, args.tools, args.uv)
+    old["_offline"](root, args.wheels)
+    for lock in (root / "python").glob("*/lib/python*/site-packages/.lock"):
+        lock.unlink()
+    for name in ("runtime.py", "ghrah-desktop"):
+        shutil.copy2(scripts / name, root)
+    shutil.copy2(args.product / "LICENSE", root)
+    files = {}
+    links = {}
+    for path in sorted(root.rglob("*")):
+        name = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            links[name] = str(path.readlink())
+        elif path.is_file():
+            files[name] = digest(path)
+    receipt = {
+        "schema": 1,
+        "platform": "linux-x86_64",
+        "python": platform.python_version(),
+        "uv": json.loads((root / "toolchain.json").read_bytes())["uv"],
+        "files": files,
+        "links": links,
+    }
+    (root / "bundle.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    checks = {
+        n: digest(root / n)
+        for n in (
+            "bundle.json",
+            "host.json",
+            "toolchain.json",
+            "release/runtime-plan.json",
+            "release/runtime-requirements.txt",
+            "bin/uv",
+            "bin/python",
+        )
+    }
+    (args.out / "checksums.json").write_text(json.dumps(checks, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

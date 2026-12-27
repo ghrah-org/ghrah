@@ -8,7 +8,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from scripts import build, split_build
+from scripts import build, linux_packages, split_build
 from scripts import nightly_history as history
 
 POLICY = split_build.LOCK
@@ -255,13 +255,14 @@ def finish(batch, result):
         build.write(REPORT, dict(batch, result="failure"))
         build.require(batch["verified"] == check(batch, CANDIDATE), "受验批次发生变化")
         bundle = CANDIDATE / build.TARGET
-        installer = bundle / "ghrah-desktop.run"
-        digest = build.sha(installer)
+        digests = linux_packages.media(
+            bundle, batch["date"].replace("-", "."), batch["revision"]
+        )
+        checks = build.read(bundle / "checksums.json")
         build.require(
-            digest
-            == batch["tested"]
-            == build.read(bundle / "checksums.json")[installer.name],
-            "安装器已变化",
+            digests == batch["tested"]
+            and all(checks[n] == v for n, v in digests.items()),
+            "Linux 系统包已变化",
         )
         host = build.read(bundle / "portable/host.json")
         build.require(
@@ -271,7 +272,7 @@ def finish(batch, result):
             "宿主不是本批独立仓构建",
         )
         batch["host_sha256"] = build.sha(bundle / "portable/host.json")
-        batch["installer_sha256"] = digest
+        batch["installers_sha256"] = digests
     if result != "success":
         contract = BASE / "contract/manifest.json"
         if contract.exists():
@@ -349,8 +350,11 @@ def main():
         build.write(REPORT, batch)
     elif step == "linux":
         build.require(batch["verified"] == check(batch, CANDIDATE), "受验批次发生变化")
-        split_build.linux(BASE, config)
-        batch["tested"] = build.sha(CANDIDATE / build.TARGET / "ghrah-desktop.run")
+        version = batch["date"].replace("-", ".")
+        split_build.linux(BASE, config, version)
+        batch["tested"] = linux_packages.media(
+            CANDIDATE / build.TARGET, version, batch["revision"]
+        )
         build.write(REPORT, batch)
     else:
         finish(batch, os.environ["RESULT"])

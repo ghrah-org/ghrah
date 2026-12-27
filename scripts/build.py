@@ -1,6 +1,7 @@
 """从固定提交和离线依赖构建 ghrah Linux 候选。"""
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -11,6 +12,11 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+
+if __package__:
+    from . import linux_packages
+else:
+    import linux_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "linux-x86_64"
@@ -297,11 +303,14 @@ def assemble(work, product, config, python, names, archives, wheels, lock=LOCK):
     return profile
 
 
-def desktop(work, product, python, config, arch_usr):
-    export_desktop(work, product, python, config["sources"]["ghrah-monorepo"], arch_usr)
+def desktop(work, product, python, config):
+    version = os.getenv("RELEASE_DATE") or datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=8))
+    ).strftime("%Y.%m.%d")
+    export_desktop(work, product, python, config["sources"]["ghrah-monorepo"], version)
 
 
-def export_desktop(work, product, python, source_commit, arch_usr):
+def export_desktop(work, product, python, source_commit, version):
     out = work / "candidate"
     export = [python, "-I", product / "scripts/export_desktop.py"]
     host = work / "host"
@@ -311,12 +320,20 @@ def export_desktop(work, product, python, source_commit, arch_usr):
         not record["dirty"] and record["source_commit"] == source_commit,
         "宿主来源不匹配",
     )
-    args = ["--arch-usr", arch_usr.resolve(strict=True)] if arch_usr else []
+    # 旧锁从原提交装配文件，不能让旧入口额外生成自解压安装器。
+    if (product / "ghrah-observer-tauri/packaging/install.sh").exists():
+        command = [
+            python,
+            "-I",
+            "-B",
+            ROOT / "scripts/legacy_linux.py",
+            "--product",
+            product,
+        ]
+    else:
+        command = [*export, "bundle", "--target", "tauri"]
     run(
-        *export,
-        "bundle",
-        "--target",
-        "tauri",
+        *command,
         "--out",
         out / TARGET,
         "--release",
@@ -329,33 +346,14 @@ def export_desktop(work, product, python, source_commit, arch_usr):
         out / "wheels",
         "--uv",
         shutil.which("uv"),
-        *args,
     )
     bundle = out / TARGET
     require(
-        sha(bundle / "ghrah-desktop.run")
-        == read(bundle / "checksums.json")["ghrah-desktop.run"]
-        and sha(bundle / "portable/release/runtime-plan.json")
+        sha(bundle / "portable/release/runtime-plan.json")
         == sha(out / "runtime/release/runtime-plan.json"),
-        "安装器与候选运行计划不匹配",
+        "系统包与候选运行计划不匹配",
     )
-
-
-def webkit_digest(portable):
-    """把库、辅助进程、符号链接和许可一起锁定，避免误用其他构建机的库。"""
-    files = {}
-    for name in ("webkit", "licenses"):
-        for path in sorted((portable / name).rglob("*")):
-            key = path.relative_to(portable).as_posix()
-            if path.is_symlink():
-                require(
-                    path.resolve(strict=True).is_relative_to(portable),
-                    "WebKit 链接越界",
-                )
-                files[key] = {"link": os.readlink(path)}
-            elif path.is_file():
-                files[key] = sha(path)
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    linux_packages.package(bundle, version)
 
 
 def check_yaml(folder, requirements, expected):
@@ -373,7 +371,7 @@ def build(args):
     config = tomllib.loads(lock.read_text())
     deps = config.get("desktop", {})
     if deps.get("webkit_sha256") and not args.packages_only:
-        require(args.arch_usr, "此候选需要 --arch-usr 提供已核验的 WebKit")
+        raise ValueError("随附 WebKit 的历史锁仅允许复核原制品，不能据此制作新系统包")
     require(
         platform.python_version() == config["python"]
         and f"{sys.platform}-{platform.machine()}" == TARGET,
@@ -419,12 +417,7 @@ def build(args):
                 deps["pyyaml"],
             )
         if not args.packages_only:
-            desktop(work, product, python, config, args.arch_usr)
-            if "webkit_sha256" in deps:
-                require(
-                    webkit_digest(out / TARGET / "portable") == deps["webkit_sha256"],
-                    "WebKit 交付文件与锁不匹配",
-                )
+            desktop(work, product, python, config)
         shutil.copytree(ROOT / "locks", out / "locks")
         shutil.copyfile(lock, out / "locks" / LOCK.name)
         files = [
@@ -461,9 +454,7 @@ def build(args):
             },
         )
         out.rename(dest)
-    print(
-        "构建完成", dest if args.packages_only else dest / TARGET / "ghrah-desktop.run"
-    )
+    print("构建完成", dest if args.packages_only else dest / TARGET)
 
 
 def main():
@@ -476,9 +467,6 @@ def main():
     parser.add_argument("--lock", type=Path, default=LOCK, help="受信任的候选来源锁")
     for arg in ("monorepo", "mei", "toolchain", "wheels", "out"):
         parser.add_argument("--" + arg, required=True, type=Path)
-    parser.add_argument(
-        "--arch-usr", type=Path, help="附带 Arch WebKitGTK 库的 usr 目录"
-    )
     try:
         build(parser.parse_args())
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

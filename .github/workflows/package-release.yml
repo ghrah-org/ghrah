@@ -16,7 +16,7 @@ env:
   RUSTUP_TOOLCHAIN: '1.99.1'
   CARGO_BUILD_JOBS: '4'
   BASE: .build/ci-run
-  RELEASE_DATE: '2026.12.26'
+  RELEASE_DATE: '2026.12.28'
 
 defaults:
   run:
@@ -110,7 +110,9 @@ jobs:
         with:
           name: linux
           path: |
-            .build/ci-run/candidate/linux-x86_64/ghrah-desktop.run*
+            .build/ci-run/candidate/linux-x86_64/*.deb*
+            .build/ci-run/candidate/linux-x86_64/*.rpm*
+            .build/ci-run/candidate/linux-x86_64/*.pkg.tar.zst*
             .build/ci-run/candidate/linux-x86_64/portable/host.json
             .build/ci-run/candidate/linux-x86_64/portable/release/runtime-plan.json
             .build/ci-run/candidate/linux-x86_64/portable/toolchain.json

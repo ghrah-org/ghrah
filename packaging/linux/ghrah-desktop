@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+set -eu
+app=/opt/ghrah-desktop/ghrah-desktop
+if [ "$(id -u)" -eq 0 ]; then
+    echo '请以普通用户运行 ghrah-desktop。' >&2
+    exit 1
+fi
+# 仅图形启动前初始化当前用户的实例。查询和停机不触发安装或升级。
+if [ "$#" -eq 0 ]; then
+    "$app" --install >/dev/null
+fi
+exec "$app" "$@"

@@ -330,15 +330,15 @@ def packages(work, config, wheels, ledger):
     return revision
 
 
-def linux(work, config):
+def linux(work, config, version):
     os.environ["UV_OFFLINE"] = "1"
     repo = work / "ghrah-observer"
     out = work / "candidate"
     clean(repo, config["sources"][repo.name])
     build.export_desktop(
-        work, repo, Path(sys.executable), config["sources"][repo.name], None
+        work, repo, Path(sys.executable), config["sources"][repo.name], version
     )
-    # 桌面冷安装和首聊分别解包，避免占满共享的系统临时目录。
+    # 程序目录只读复用，独立的临时用户目录隔离安装和首聊。
     with tempfile.TemporaryDirectory(dir=work, prefix="test-") as temp:
         verify_installation(repo, out, dict(os.environ, TMPDIR=temp))
 
@@ -352,7 +352,13 @@ def verify_installation(repo, out, env):
         out,
         env=env,
     )
-    installer = out / TARGET / "ghrah-desktop.run"
+    # 从已交付的 DEB 复装，另两种包已在封装时与同一棵文件树逐项比较。
+    (deb,) = (out / TARGET).glob("*.deb")
+    dest = Path(env["TMPDIR"]) / "installed"
+    build.linux_packages.unpack(deb, dest)
+    program = dest / build.linux_packages.APP
+    build.linux_packages.check_tree(program, installed=True)
+    run(sys.executable, "-I", "-B", ROOT / "tests/verify_linux.py", program, env=env)
     run(
         "uv",
         "run",
@@ -369,17 +375,15 @@ def verify_installation(repo, out, env):
         "-c",
         os.devnull,
         "-q",
-        str(repo / "ghrah-observer-tauri/tests/test_installer.py")
-        + "::test_cold_install_and_reopen",
         repo / "ghrah-observer-tauri/tests/test_desktop_update.py",
-        env=dict(env, GHRAH_DESKTOP_INSTALLER=str(installer)),
+        env=env,
     )
     run(
         sys.executable,
         "-I",
         "-B",
         ROOT / "tests/verify_nightly_chat.py",
-        installer,
+        program,
         env=env,
     )
 

@@ -150,7 +150,7 @@ def chat(observer, model):
     raise TimeoutError("等待首聊回复超时")
 
 
-def verify(installer, home):
+def verify(root, home):
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
@@ -160,9 +160,8 @@ def verify(installer, home):
     def run(*args):
         return subprocess.check_output(args, cwd=home, env=env, timeout=210)
 
-    run(installer, "--install-only")
-    (launcher,) = (home / "data/ghrah-observer-desktop").glob("*/ghrah-desktop")
-    root = launcher.parent
+    launcher = root / "ghrah-desktop"
+    run(launcher, "--install")
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()

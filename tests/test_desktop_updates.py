@@ -1,8 +1,6 @@
 """用最小离线样本验证整包和独立更新之间的约束。"""
 
-import io
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,20 +18,21 @@ class DesktopUpdateTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
 
-    def test_unpack_only_verified_installer(self):
-        installer = self.root / "ghrah.run"
-        with installer.open("wb") as stream:
-            stream.write(b'#!/bin/sh\ntail -n +3 -- "$0"\n')
-            with tarfile.open(fileobj=stream, mode="w:gz") as archive:
-                entry = tarfile.TarInfo("runtime.py")
-                entry.size = 4
-                archive.addfile(entry, io.BytesIO(b"demo"))
+    def test_all_three_packages_must_match_before_extracting(self):
+        folder = self.root / build.TARGET
+        folder.mkdir()
+        receipt = {"profile": {"revision": 9}, "files": {}}
+        for name in build.linux_packages.names("2026.12.28", 9):
+            f = folder / name
+            f.write_bytes(b"test")
+            digest = build.sha(f)
+            (folder / (name + ".sha256")).write_text(f"{digest}  {name}\n")
+            receipt["files"][build.TARGET + "/" + name] = {"sha256": digest}
+        receipt["files"][build.TARGET + "/" + name]["sha256"] = "0" * 64
         dest = self.root / "unpacked"
         with self.assertRaisesRegex(ValueError, "摘要"):
-            updates.unpack_linux(installer, "0" * 64, dest)
+            updates.unpack_linux(self.root, receipt, dest)
         self.assertFalse(dest.exists())
-        updates.unpack_linux(installer, build.sha(installer), dest)
-        self.assertEqual((dest / "runtime.py").read_bytes(), b"demo")
 
     def test_old_bootstrap_package_with_current_wheels(self):
         for folder in ("python", "release", "wheels"):

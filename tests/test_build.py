@@ -92,16 +92,38 @@ class BuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PyYAML"):
             build.check_yaml(self.root, "pyyaml==6.0.5", "6.0.5")
 
-    def test_webkit_digest_covers_links_and_contents(self):
-        lib = self.root / "webkit"
-        lib.mkdir()
-        (lib / "a").write_bytes(b"library")
-        digest = build.webkit_digest(self.root)
-        (lib / "b").symlink_to("a")
-        linked = build.webkit_digest(self.root)
-        self.assertNotEqual(digest, linked)
-        (lib / "a").write_bytes(b"other")
-        self.assertNotEqual(linked, build.webkit_digest(self.root))
-        (lib / "outside").symlink_to(self.root.parent)
+    def test_system_libraries_cannot_enter_package(self):
+        build.write(self.root / "bundle.json", {"platform": build.TARGET, "schema": 1})
+        for name in (
+            "webkit",
+            "libwebkit2gtk-4.1.so.0",
+            "libjavascriptcoregtk-4.1.so.0",
+            "WebKitWebProcess",
+            "libmanette-0.2.so.0",
+            "libwoff2dec.so.1",
+            "test.run",
+        ):
+            with self.subTest(name=name):
+                bad = self.root / name
+                bad.touch()
+                with self.assertRaisesRegex(ValueError, "系统 WebKitGTK"):
+                    build.linux_packages.check_tree(self.root)
+                bad.unlink()
+        (self.root / "bad").symlink_to(self.root.parent)
         with self.assertRaisesRegex(ValueError, "越界"):
-            build.webkit_digest(self.root)
+            build.linux_packages.check_tree(self.root)
+
+    def test_system_packages_bind_revision_and_architecture(self):
+        for revision in (0, -1, True, "9"):
+            with self.assertRaises(ValueError):
+                build.linux_packages.names("2026.12.28", revision)
+        with self.assertRaises(ValueError):
+            build.linux_packages.names("2026.02.30", 1)
+        self.assertEqual(
+            build.linux_packages.names("2026.12.28", 9),
+            (
+                "ghrah-desktop_2026.12.28-9_amd64.deb",
+                "ghrah-desktop-2026.12.28-9.x86_64.rpm",
+                "ghrah-desktop-bin-2026.12.28-9-x86_64.pkg.tar.zst",
+            ),
+        )

@@ -10,8 +10,13 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+if __package__:
+    from . import linux_packages
+else:
+    import linux_packages
+
 ROOT = Path(__file__).resolve().parents[1]
-LINUX = "ghrah-desktop.run"
+LEGACY = "2026.12.26"
 WINDOWS = "ghrah-desktop-windows-x86_64.exe"
 MAC = "ghrah-observer-macos-universal.zip"
 
@@ -48,10 +53,18 @@ def read(path):
 
 
 PLATFORMS = {
-    "linux": (LINUX, "linux-x86_64", "portable"),
+    "linux": (None, "linux-x86_64", "portable"),
     "windows": (WINDOWS, "windows-x86_64", "runtime"),
     "macos": (MAC, "darwin-universal", None),
 }
+
+
+def filenames(data, system):
+    if system != "linux":
+        return (PLATFORMS[system][0],)
+    if data["tag"] == LEGACY:
+        return ("ghrah-desktop.run",)
+    return linux_packages.names(data["tag"], data["revision"])
 
 
 def prepare(data, root, out, commit):
@@ -60,7 +73,7 @@ def prepare(data, root, out, commit):
     lock = tomllib.loads((ROOT / "locks/linux-x86_64.toml").read_text())
     assets = {}
     profiles = {}
-    for system, (name, platform, runtime) in PLATFORMS.items():
+    for system, (_, platform, runtime) in PLATFORMS.items():
         folder = root / system
         host = read(
             folder / ("portable/host.json" if system == "linux" else "host.json")
@@ -72,7 +85,7 @@ def prepare(data, root, out, commit):
             or host["dirty"] is not False
             or host["host"] != "ghrah-observer-tauri"
         ):
-            raise ValueError(f"宿主来源或版本不符 {name}")
+            raise ValueError(f"宿主来源或版本不符 {system}")
         if runtime:
             tools = read(folder / runtime / "toolchain.json")
             if (
@@ -83,7 +96,7 @@ def prepare(data, root, out, commit):
                 or tools.get("dirty")
                 or tools["mei"].get("dirty")
             ):
-                raise ValueError(f"工具链来源不符 {name}")
+                raise ValueError(f"工具链来源不符 {system}")
             plan = read(folder / runtime / "release/runtime-plan.json")
             profile = plan["assembly"]["profile"]
             members = {
@@ -98,21 +111,25 @@ def prepare(data, root, out, commit):
                 or len(members) != len(plan["assembly"]["lock"]["members"])
                 or members != data["members"]
             ):
-                raise ValueError(f"运行组件或主版修订不符 {name}")
+                raise ValueError(f"运行组件或主版修订不符 {system}")
             profiles[platform] = profile["sha256"]
-        path = folder / name
-        digest = checksum(path)
-        if (
-            path.is_symlink()
-            or not path.stat().st_size
-            or (folder / (name + ".sha256")).read_text().split() != [digest, name]
-        ):
-            raise ValueError(f"原始制品摘要不符 {name}")
-        assets[name] = {"size": path.stat().st_size, "sha256": digest}
+        if system == "linux" and data["tag"] != LEGACY:
+            linux_packages.media(folder, data["tag"], data["revision"])
+        for name in filenames(data, system):
+            path = folder / name
+            digest = checksum(path)
+            if (
+                path.is_symlink()
+                or not path.stat().st_size
+                or (folder / (name + ".sha256")).read_text().split() != [digest, name]
+            ):
+                raise ValueError(f"原始制品摘要不符 {name}")
+            assets[name] = {"size": path.stat().st_size, "sha256": digest}
     receipt = data | {"commit": commit, "profiles": profiles, "assets": assets}
     out.mkdir(parents=True)
-    for system, (name, _, _) in PLATFORMS.items():
-        shutil.copyfile(root / system / name, out / name)
+    for system in PLATFORMS:
+        for name in filenames(data, system):
+            shutil.copyfile(root / system / name, out / name)
     for name, content in metadata(receipt).items():
         (out / name).write_bytes(content)
     return verify(data, out, commit)
@@ -123,7 +140,7 @@ def verify(data, folder, commit):
     if (
         any(receipt[k] != v for k, v in data.items())
         or receipt["commit"] != commit
-        or set(receipt["assets"]) != {LINUX, WINDOWS, MAC}
+        or set(receipt["assets"]) != {*filenames(data, "linux"), WINDOWS, MAC}
     ):
         raise ValueError("制品回执与发行提交或清单不符")
     files = metadata(receipt)

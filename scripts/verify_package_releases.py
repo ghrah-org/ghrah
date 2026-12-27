@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts import release
+from scripts import linux_packages, release
 
 TARGETS = {"linux-x86_64": "linux-x86_64", "windows-x86_64": "windows-amd64"}
 LEGACY = "distribution-release"
@@ -307,16 +307,26 @@ def history(folder, target, policy, media, identities):
 
 def check_candidate(root, pins, identities):
     """核对接收方固定的整包、独立更新和运行计划，复用历史包身份表。"""
+    require(
+        "revision" in pins and ("linux_version" in pins or pins["revision"] == 25),
+        "候选锁缺项",
+    )
+    if pins["revision"] == 25 and "linux_version" not in pins:
+        # 仅允许原修订 25 的接收锁回放旧归档。
+        linux = ("ghrah-desktop.run",)
+    else:
+        linux = linux_packages.names(pins["linux_version"], pins["revision"])
     installers = {
-        "linux-x86_64": "linux-x86_64/ghrah-desktop.run",
-        "windows-x86_64": "windows-x86_64/ghrah-desktop-windows-x86_64.exe",
+        "linux-x86_64": ["linux-x86_64/" + name for name in linux],
+        "windows-x86_64": ["windows-x86_64/" + release.WINDOWS],
     }
     required = {
         "candidate.json",
         "windows-x86_64/candidate.json",
         "updates/artifacts.json",
         "locks/linux-x86_64.toml",
-        *installers.values(),
+        *installers["linux-x86_64"],
+        *installers["windows-x86_64"],
     }
     require(
         pins["files"].keys() == required and pins["plans"].keys() == TARGETS.keys(),
@@ -359,18 +369,18 @@ def check_candidate(root, pins, identities):
             index_root=platform / "index" if win else None,
         )
         receipt = windows_build if win else build
-        installer = installers[target]
-        digest = (
-            receipt["files"][Path(installer).name]
-            if win
-            else receipt["files"][installer]["sha256"]
-        )
-        require(
-            rows["ghrah"]["revision"] == pins["revision"]
-            and plan["assembly"]["profile"] == receipt["profile"]
-            and digest == pins["files"][installer],
-            "候选修订或安装器与回执不符",
-        )
+        for installer in installers[target]:
+            digest = (
+                receipt["files"][Path(installer).name]
+                if win
+                else receipt["files"][installer]["sha256"]
+            )
+            require(
+                rows["ghrah"]["revision"] == pins["revision"]
+                and plan["assembly"]["profile"] == receipt["profile"]
+                and digest == pins["files"][installer],
+                "候选修订或安装器与回执不符",
+            )
         remember(identities, rows.values())
         plans[target] = plan
         for part in ("base", "host", "launcher"):

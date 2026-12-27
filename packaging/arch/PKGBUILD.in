@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# 由发行工具填入版本、修订和已核验的本地 DEB 摘要。仅提取数据区。
+pkgname=ghrah-desktop-bin
+pkgver=@VERSION@
+pkgrel=@REVISION@
+pkgdesc='九夏 AgentOS 桌面（预构建版本）'
+arch=('x86_64')
+url='https://github.com/ghrah-org/ghrah'
+license=('Apache-2.0')
+provides=("ghrah-desktop=$pkgver")
+conflicts=('ghrah-desktop')
+depends=('sh' 'coreutils' 'glibc' 'libgcc' 'cairo' 'dbus' 'gdk-pixbuf2' 'glib2'
+         'gtk3' 'libsoup3' 'webkit2gtk-4.1' 'hicolor-icon-theme')
+options=('!strip' '!debug' '!purge' 'staticlibs' 'emptydirs')
+source=("ghrah-desktop_${pkgver}-${pkgrel}_amd64.deb")
+noextract=("${source[@]}")
+sha256sums=('@SHA256@')
+
+package() {
+    bsdtar -xOf "${source[0]}" data.tar.xz | bsdtar -xJf - -C "$pkgdir" --no-same-owner
+    test -x "$pkgdir/opt/ghrah-desktop/ghrah-observer-tauri"
+    test ! -e "$pkgdir/opt/ghrah-desktop/webkit"
+}

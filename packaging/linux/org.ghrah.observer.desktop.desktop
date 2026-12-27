@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+[Desktop Entry]
+Type=Application
+Name=ghrah Observer Desktop
+Name[zh_CN]=ghrah 桌面
+Exec=/usr/bin/ghrah-desktop
+Icon=ghrah-desktop
+Categories=Development;
+Terminal=false

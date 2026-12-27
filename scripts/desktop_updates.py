@@ -1,7 +1,6 @@
 """从同一批已核验的双平台整包导出独立宿主、基础环境和接管程序。"""
 
 import argparse
-import re
 import sys
 import tarfile
 import tempfile
@@ -15,28 +14,32 @@ from build import (
     TARGET,
     check_yaml,
     checkout,
+    linux_packages,
     read,
     require,
     run,
     sha,
-    webkit_digest,
     write,
 )
 
 WINDOWS = "windows-x86_64"
 
 
-def unpack_linux(installer, expected, dest):
-    """直接读取已记录摘要的自解压整包，避免打入旧安装或被修改的运行目录。"""
-    require(sha(installer) == expected, "Linux 安装器摘要不符")
-    with installer.open("rb") as stream:
-        match = re.search(rb"^tail -n \+(\d+) -- ", stream.read(4096), re.MULTILINE)
-        require(match and 1 <= int(match[1]) <= 256, "无法识别 Linux 安装器")
-        stream.seek(0)
-        for _ in range(int(match[1]) - 1):
-            stream.readline()
-        with tarfile.open(fileobj=stream, mode="r:gz") as archive:
-            archive.extractall(dest, filter="data")
+def unpack_linux(candidate, receipt, dest):
+    """只接受同一候选的三份原生制品，取 DEB 内的系统程序供旧实例升级。"""
+    folder = candidate / TARGET
+    (deb,) = folder.glob("ghrah-desktop_*_amd64.deb")
+    version = deb.name.removeprefix("ghrah-desktop_").split("-")[0]
+    digests = linux_packages.media(folder, version, receipt["profile"]["revision"])
+    for name, digest in digests.items():
+        require(
+            receipt["files"][TARGET + "/" + name]["sha256"] == digest,
+            "Linux 系统包摘要不符",
+        )
+    linux_packages.unpack(deb, dest)
+    root = dest / linux_packages.APP
+    linux_packages.check_tree(root, installed=True)
+    return root
 
 
 def verify_runtime(runtime, version):
@@ -124,15 +127,7 @@ def export(args):
             dest = stage / platform
             dest.mkdir(parents=True)
             if platform == TARGET:
-                name = TARGET + "/ghrah-desktop.run"
-                runtime = host = work / "linux"
-                unpack_linux(
-                    candidate / name, receipt["files"][name]["sha256"], runtime
-                )
-                require(
-                    webkit_digest(host) == config["desktop"]["webkit_sha256"],
-                    "缺少锁定的 WebKit",
-                )
+                runtime = host = unpack_linux(candidate, receipt, work / "linux")
             else:
                 host = candidate / platform
                 runtime = host / "runtime"
@@ -166,9 +161,9 @@ def export(args):
                 )
                 if platform == TARGET and part == "host":
                     require(
-                        webkit_digest(folder / "payload")
-                        == config["desktop"]["webkit_sha256"],
-                        "宿主未带齐 WebKit",
+                        {p.name for p in (folder / "payload").iterdir()}
+                        == {"ghrah-observer-tauri"},
+                        "Linux 宿主只允许使用系统 WebKitGTK",
                     )
                 key, item = archive_part(folder, dest, platform)
                 record["packages"][key] = item

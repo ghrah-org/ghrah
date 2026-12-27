@@ -134,7 +134,7 @@ def packages(*, linux_only=False):
 
 def linux():
     os.environ["UV_OFFLINE"] = "1"
-    build.desktop(BASE, PRODUCT, Path(sys.executable), CONFIG, None)
+    build.desktop(BASE, PRODUCT, Path(sys.executable), CONFIG)
     build.run(
         CANDIDATE / build.TARGET / "portable/bin/python",
         "-I",

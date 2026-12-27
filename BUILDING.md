@@ -25,7 +25,7 @@ bash scripts/simulate-nightly.sh "$REPOS" "$WHEELS" "$OUT"
 
 - `REPOS` 下按上表的八个仓库名放置本地 Git 仓库或指向它们的链接。命令只从本地读取 Git 对象，不包含任何未提交的改动。无需原源码仓、旧整包、已组装的组件包或远端凭证。
 - `WHEELS` 是通过上述摘要核对的第三方 wheel 目录。`OUT` 必须尚不存在。演练从发行仓当前 HEAD 另建干净检出，每次使用新目录。运行期间须能使用本机回环和桌面端口 4112。具备 Linux 用户命名空间时可在仅启用回环的网络环境中执行。
-- 本地和托管均调用[同一作业脚本](.github/actions/nightly/run.sh)。本地使用已有工具和缓存，跳过托管机器的安装、联网预热和附件上传。检查 `$OUT/run.log`、`$OUT/summary.md` 和 `$OUT/checkout/.build/nightly/nightly.json`。同目录的 `candidate/` 保留原始制包回执、索引、运行计划和 Linux 安装器，仅供受控验收。
+- 本地和托管均调用[同一作业脚本](.github/actions/nightly/run.sh)。本地使用已有工具和缓存，跳过托管机器的安装、联网预热和附件上传。检查 `$OUT/run.log`、`$OUT/summary.md` 和 `$OUT/checkout/.build/nightly/nightly.json`。同目录的 `candidate/` 保留原始制包回执、索引、运行计划和 Linux 的 DEB、RPM、Arch 三种系统包，仅供受控验收。
 
 若要在本机模拟公开主线，先在一个独立的新目录中准备八个只含 `main` 的 Git 镜像，再将它作为 `REPOS`。下列步骤只在准备镜像时联网。要单独复建修订 31，在能取回历史提交的本地仓集合上给演练命令加 `NIGHTLY_MODE=r31`。
 
@@ -55,18 +55,18 @@ bash scripts/simulate-nightly.sh "$MIRRORS" "$WHEELS" "$REMOTE_OUT"
 
 [构建工作流](.github/workflows/package-release.yml) 在 `main` 上从源码构建和验收。[发布工作流](.github/workflows/publish.yml) 只在新建日期标签时运行。标签必须指向已经通过构建的同一提交。两次工作流之间通过 GitHub Actions 中的 `release` 制品传递原始文件，保留 14 天。
 
-1. 更新[来源锁](locks/linux-x86_64.toml)、两平台的 wheel 清单和日期清单，同步构建工作流中的 `RELEASE_DATE`。参考 [2026.12.26 清单](.github/release/2026.12.26.json)和[发行说明](.github/release/2026.12.26.md)。每个成员按版本、修订的顺序列出。
+1. 更新[来源锁](locks/linux-x86_64.toml)、两平台的 wheel 清单和日期清单，同步构建工作流中的 `RELEASE_DATE`。参考 [2026.12.28 清单](.github/release/2026.12.28.json)和[发行说明](.github/release/2026.12.28.md)。每个成员按版本、修订的顺序列出。
 2. 签名提交并推送到 `main`。工作流检出来源锁中的三个提交，用[受信公钥](.github/release/sources.asc)验签，按上游锁下载并核对依赖。上游工作树保持干净。组件修订由发行仓单独记录。
-3. 检查三个平台的构建和验收结果。Linux 验证冷安装、启动和重复安装。Windows 机器离线装配运行环境，Linux 机器交叉编译宿主并生成 NSIS 安装器。macOS 机器构建双架构宿主并校验系统库及临时签名。汇总作业核对来源、成员和文件摘要，将安装器、ZIP、三个校验文件和 `release.json` 作为一批交付。
+3. 检查三个平台的构建和验收结果。Linux 验证冷安装、启动和重复安装。Windows 机器离线装配运行环境，Linux 机器交叉编译宿主并生成 NSIS 安装器。macOS 机器构建双架构宿主并校验系统库及临时签名。汇总作业核对来源、成员和文件摘要，将三种 Linux 包、Windows 安装器、macOS ZIP、五个校验文件和 `release.json` 作为一批交付。
 4. 确认所需的实机验收已经完成，在通过构建的提交上签名并推送日期标签。下列命令将触发公开预发布。
 
 ```sh
-tag=2026.12.26
+tag=2026.12.28
 git tag -s "$tag" -m "九夏 ghrah $tag"
 git push origin "refs/tags/$tag"
 ```
 
-发布作业再次核对日期、提交、清单和文件摘要，创建同名草稿并上传文件。GitHub 返回的七个附件摘要全部匹配后才公开。上传中断时可重试失败的作业，只补充缺失的文件。已有附件不匹配、版本已公开或标签移动时停止发布。
+发布作业再次核对日期、提交、清单和文件摘要，创建同名草稿并上传文件。GitHub 返回的十一个附件摘要全部匹配后才公开。上传中断时可重试失败的作业，只补充缺失的文件。已有附件不匹配、版本已公开或标签移动时停止发布。
 
 ## 本地构建
 
@@ -81,21 +81,23 @@ uv run --no-project --offline --python 3.15.2 python scripts/build.py \
   --wheels "$WHEELS" --out "$out"
 ```
 
-将四个变量设为对应仓库和 wheel 目录的路径。在使用独立 Arch 开发库的环境中，另设 `PKG_CONFIG_PATH`、`LIBRARY_PATH`、`LD_LIBRARY_PATH` 和 `CARGO_HOME`，并传入 `--arch-usr "$ARCH_USR"` 将 WebKitGTK 库随包交付。该模式下桌面启动器需要 Bubblewrap。系统提供 WebKitGTK 时可省略此参数。
+将四个变量设为对应仓库和 wheel 目录的路径。以普通用户执行打包。Ubuntu 24.04 的构建工具包括 `dpkg-dev rpm libarchive-tools makepkg pacman-package-manager fakeroot file debugedit zstd`，在新建的 Ubuntu 构建机上首次通过系统的 pacman 初始化本地数据库，见[工作流](.github/actions/linux/action.yml)。不需要导入 Arch 软件源。打包与运行均使用系统的 WebKitGTK 4.1，禁止携带浏览器引擎、辅助进程和配套私有库。
 
-输出中，`runtime/index` 含主版组合和运行成员，`admin` 单独存放两个管理包。`tools` 和 `wheels` 分别提供引导工具和运行依赖。`candidate.json` 记录来源、工具和交付文件摘要。`linux-x86_64/` 下有安装器、校验文件和便携目录。
+[封装工具](scripts/linux_packages.py)读取 Observer 的 `portable/` 和 `checksums.json`。也可在刚导出的目录上单独运行 `python3 scripts/linux_packages.py 路径 --version 2026.12.28`。日期来自常规构建的 `RELEASE_DATE` 或 Nightly 冻结的北京时间，包修订取运行计划的主版修订。DEB 和 RPM 共用文件树，Arch 使用同一份 DEB 的数据区。三种包解开后逐文件比较内容、权限和相对链接。发布前须在各目标系统实装、启动、验证升级和卸载重装。正式构建仍需完成许可、签名和来源核对，不能把 Nightly 试验件直接改名发布。
+
+输出中，`runtime/index` 含主版组合和运行成员，`admin` 单独存放两个管理包。`tools` 和 `wheels` 分别提供引导工具和运行依赖。`candidate.json` 记录来源、工具和交付文件摘要。`linux-x86_64/` 下有三种原生包、校验文件、[本地 Arch 配方](packaging/arch/README.md)和供验收使用的程序目录。
 
 ## 校验和安装
 
 只执行来源可信的本地构建。下列命令核对安装器，从空目录复装两个索引，并比较候选与整包内的运行计划。
 
 ```sh
-(cd "$out/linux-x86_64" && sha256sum -c ghrah-desktop.run.sha256)
+(cd "$out/linux-x86_64" && sha256sum -c ./*.sha256)
 "$out/linux-x86_64/portable/bin/python" -I -B tests/verify_candidate.py "$out"
 uv run --no-project --offline --python 3.15.2 python -m unittest discover -s tests
 ```
 
-运行 `"$out/linux-x86_64/ghrah-desktop.run"` 安装并打开桌面。加 `--install-only` 只安装。升级前请保存工作并停止已有实例。
+依照[安装说明](README.md)选择对应系统包。升级前请保存工作并停止已有实例。
 
 ## Windows x64 整包
 
@@ -127,24 +129,9 @@ uv run --offline --no-project --python 3.15.2 python -I -B tests/verify_windows.
 
 ## 独立构建和接收双平台升级候选
 
-构建可显式选择另一份来源锁。两个平台必须共用它。以[修订 25](candidates/r25.toml)为例，沿用上述仓库、离线缓存、交叉编译器、NSIS 和 Windows 测试机。在本机构建环境将 `ARCH_USR` 指向已核对的 Arch 软件包解出的 `usr`。本批核验的 x86_64 源包为 `webkit2gtk-4.1 2.54.4-1`、`libmanette 0.2.13-2` 和 `woff2 1.0.3-1`。提取前用系统 Arch 密钥环验证各自的分离签名。来源锁固定库、辅助程序、符号链接和许可的摘要。Linux 仍需 GTK 3 和 libsoup 3，缺少系统 WebKitGTK 或其辅助进程时还需 Bubblewrap、用户命名空间和只读叠加挂载支持。
+新的 Linux 系统包由包管理器维护程序目录、宿主和菜单。原有用户安装的独立更新制品仅供尚未迁移的旧实例使用。满足两个平台更新约束的新候选，须从同一份源锁重建并按运行计划核验三个原生包。独立更新工具从已核验的 DEB 数据区读取宿主和基础环境，Linux 宿主更新只包含程序本身。系统包模式不接管用户槽位。
 
-```sh
-out=dist/ghrah-0.3.0-alpha.1-r25
-lock=candidates/r25.toml
-uv run --offline --no-project --python 3.15.2 python -B scripts/build.py \
-  --lock "$lock" --monorepo "$MONOREPO" --mei "$MEI" --toolchain "$TOOLCHAIN" \
-  --wheels "$WHEELS" --arch-usr "$ARCH_USR" --out "$out"
-"$out/linux-x86_64/portable/bin/python" -I -B tests/verify_candidate.py "$out"
-uv run --offline --no-project --python 3.15.2 python -B scripts/windows.py \
-  --lock "$lock" --candidate "$out" --monorepo "$MONOREPO" --dependencies "$WINDOWS_DEPS" \
-  --work .build/windows-r25 --out "$out/windows-x86_64" --ssh windows
-uv run --offline --no-project --python 3.15.2 python -B scripts/desktop_updates.py \
-  --lock "$lock" --candidate "$out" --monorepo "$MONOREPO" --out "$out/updates"
-(cd "$out/updates" && sha256sum -c SHA256SUMS)
-```
-
-独立更新导出器先校验 Windows 文件，再从 Linux 安装器解出原始运行环境。引导解释器、运行依赖锁和离线 wheel 池均需包含 PyYAML 6.0.5。基础包来自本次整包，Linux 宿主单独携带完整 WebKit，便于只依赖系统 WebKit 的旧安装单独更新宿主。每个平台分别交付接管程序、宿主和基础环境，平台运行包仍从对应索引获取。
+[修订 25](candidates/r25.toml)含历史私有库摘要，保留供验收已存制品，不能用于制作新的 Linux 桌面包。下面的命令只适用于该历史输入，`out` 指向留存的原制品目录。
 
 接收者使用已核验的发行仓和[本批接收锁](tests/fixtures/r25.json)核对原始文件。将下文的历史验收输入放在 `$inputs`。命令同时检查历史组合、修订 25 和六份更新归档。重建后的文件摘要可能变化，须独立审核新批次并保存新的接收锁。保留已验收文件和旧锁。
 

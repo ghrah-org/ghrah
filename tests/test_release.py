@@ -23,11 +23,12 @@ class ReleaseTests(unittest.TestCase):
         for system, (name, platform, runtime) in release.PLATFORMS.items():
             folder = self.root / system
             folder.mkdir()
-            file = folder / name
-            file.write_bytes(name.encode())
-            (folder / (name + ".sha256")).write_text(
-                f"{release.checksum(file)}  {name}\n"
-            )
+            for name in release.filenames(data, system):
+                file = folder / name
+                file.write_bytes(name.encode())
+                (folder / (name + ".sha256")).write_text(
+                    f"{release.checksum(file)}  {name}\n"
+                )
             host = folder / ("portable/host.json" if system == "linux" else "host.json")
             host.parent.mkdir(exist_ok=True)
             host.write_text(
@@ -89,6 +90,22 @@ class ReleaseTests(unittest.TestCase):
             "target_commitish": self.commit,
             "assets": self.assets,
         }
+
+    def test_linux_formats_and_historical_release(self):
+        legacy = release.manifest("2026.12.26")
+        self.assertEqual(release.filenames(legacy, "linux"), ("ghrah-desktop.run",))
+        self.assertEqual(len(self.data["assets"]), 5)
+        folder = self.root / "linux"
+        old = folder / "ghrah-desktop.run"
+        old.touch()
+        with self.assertRaisesRegex(ValueError, "包集合"):
+            release.prepare(self.manifest, self.root, self.root / "extra", self.commit)
+        old.unlink()
+        next(folder.glob("*.rpm")).unlink()
+        with self.assertRaisesRegex(ValueError, "包集合"):
+            release.prepare(
+                self.manifest, self.root, self.root / "missing", self.commit
+            )
 
     def test_calendar_date_required(self):
         for tag in (
