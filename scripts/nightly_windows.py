@@ -15,12 +15,13 @@ WORK = nightly.BASE / "windows"
 
 
 def config_for(batch, plan):
+    selection = nightly.selection()
     require(
         batch["result"] == "success"
         and batch["repository"] == "ghrah-org/ghrah"
         and batch["commit"] == build.output("git", "rev-parse", "HEAD")
-        and batch["locks"] == nightly.selection()["locks"]
-        and batch["policy"] == nightly.selection()["policy"]
+        and batch["locks"] == selection["locks"]
+        and batch["policy"] == selection["policy"]
         and batch["sources"].keys() == batch["policy"]["sources"].keys()
         and all(nightly.SHA.fullmatch(v) for v in batch["sources"].values()),
         "Windows 所需的 Linux 批次或来源不符",
@@ -107,6 +108,8 @@ def bundle(batch):
     verify_windows.verify_candidate(root, config, split_build.REQUIREMENTS.read_text())
     report = read(out / "candidate.json")
     report.update(
+        kind="ghrah-nightly-windows",
+        result="success",
         commit=batch["commit"],
         run_id=batch["run_id"],
         linux_attempt=batch["attempt"],

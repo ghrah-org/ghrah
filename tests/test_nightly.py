@@ -281,6 +281,7 @@ class SplitTests(unittest.TestCase):
             ".github/workflows/nightly.yml",
             ".github/actions/nightly/run.sh",
             "scripts/nightly.py",
+            "scripts/nightly_windows.py",
             "scripts/split_build.py",
             "scripts/simulate-nightly.sh",
         ):

@@ -68,3 +68,85 @@ class WindowsBuildTests(unittest.TestCase):
         profile["id"] = "subject-abilities"
         with self.assertRaisesRegex(ValueError, "主版组合"):
             windows.verify_members(plan, config, {"obs"})
+
+
+class NightlyWindowsTests(unittest.TestCase):
+    def setUp(self):
+        from scripts import nightly, nightly_windows
+
+        self.win = nightly_windows
+        self.enterContext(
+            patch.dict(
+                "os.environ",
+                GITHUB_RUN_ID="42",
+                GITHUB_SHA="a" * 40,
+                GITHUB_RUN_ATTEMPT="2",
+                GITHUB_EVENT_NAME="schedule",
+                LINUX_ATTEMPT="1",
+                NIGHTLY_MODE="main",
+            )
+        )
+        self.enterContext(patch.object(build, "output", return_value="a" * 40))
+        self.batch = dict(nightly.inputs(), result="success", attempt="1")
+        self.batch["sources"] = self.batch["baseline_sources"].copy()
+        self.batch["sources"]["ghrah-observer"] = "b" * 40
+        self.plan = {
+            "schema": 3,
+            "id": "ghrah",
+            "boot": ["observer"],
+            "packages": {
+                name: {}
+                for recipes in self.batch["policy"]["recipes"].values()
+                for name in recipes
+            },
+            "assembly": {
+                "layout_sha256": "c" * 64,
+                "profile": {
+                    "id": "ghrah",
+                    "revision": self.batch["revision"],
+                    "version": self.batch["version"],
+                },
+            },
+        }
+
+    def test_rerun_uses_original_observer_and_assembled_layout(self):
+        config = self.win.config_for(self.batch, self.plan)
+        self.assertEqual(config["sources"]["ghrah-observer"], "b" * 40)
+        self.assertEqual(config["layout_sha256"], "c" * 64)
+        self.assertEqual(
+            self.batch["locks"][windows.WHEELS.name], build.sha(windows.WHEELS)
+        )
+
+    def test_refuse_other_runs_and_incomplete_receipts(self):
+        for key, value in (
+            ("run_id", "43"),
+            ("attempt", "2"),
+            ("commit", "b" * 40),
+            ("result", "failure"),
+            ("locks", {}),
+            ("sources", {}),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.win.config_for(dict(self.batch, **{key: value}), self.plan)
+
+    def test_refuse_missing_member(self):
+        del self.plan["packages"]["ghrah-observer"]
+        with self.assertRaisesRegex(ValueError, "成员不匹配"):
+            self.win.config_for(self.batch, self.plan)
+
+    def test_independent_recipe_entries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "ghrah-observer"
+            (repo / "backend/ghrah").mkdir(parents=True)
+            (repo / "backend/ghrah/recipe.toml").write_text(
+                "[packages.backend]\nrevision=3"
+            )
+            (repo / "web.toml").write_text("[packages.web]\nrevision=4")
+            recipes = {"ghrah-observer": {"backend": "backend", "web": "web.toml"}}
+            self.assertEqual(
+                self.win.definitions(repo.parent, {"recipes": recipes}),
+                {"backend": {"revision": 3}, "web": {"revision": 4}},
+            )
+            recipes["ghrah-observer"]["web"] = "../outside.toml"
+            with self.assertRaisesRegex(ValueError, "越界"):
+                self.win.definitions(repo.parent, {"recipes": recipes})

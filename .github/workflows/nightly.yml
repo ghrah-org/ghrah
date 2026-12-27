@@ -1,5 +1,5 @@
-name: Nightly · Linux 独立仓构建
-run-name: Nightly · Linux · ${{ github.run_id }}.${{ github.run_attempt }}
+name: Nightly · Linux + Windows 独立仓构建
+run-name: Nightly · Linux + Windows · ${{ github.run_id }}.${{ github.run_attempt }}
 
 on:
   schedule:
@@ -15,15 +15,21 @@ concurrency:
   group: nightly-linux-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  UV_VERSION: '0.13.13'
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '4'
+
 jobs:
   linux:
     if: vars.GHRAH_NIGHTLY_ENABLED == 'true' && github.repository == 'ghrah-org/ghrah' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      attempt: ${{ steps.prepare.outputs.attempt }}
+      inputs: ${{ steps.prepare.outputs.inputs }}
+      receipt: ${{ steps.prepare.outputs.receipt }}
     env:
-      UV_VERSION: '0.13.13'
-      RUSTUP_TOOLCHAIN: '1.99.1'
-      CARGO_BUILD_JOBS: '4'
       PNPM_HOME: ${{ github.workspace }}/.build/pnpm-home
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -44,10 +50,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[] | [.id, .run_attempt] | @tsv')
-          if [[ -n "$previous" ]]; then
-            read -r id attempt <<< "$previous"
-            gh run download "$id" -n "nightly-linux-$id-$attempt" -D .build/previous
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[] | .id')
+          if [[ -n "$id" ]]; then
+            # 仅重跑失败作业时，Linux 回执可能来自同一次运行的更早尝试。
+            name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?per_page=100" --jq '[.artifacts[].name | select(startswith("nightly-linux-"))] | max_by(split("-")[-1] | tonumber)')
+            test -n "$name"
+            gh run download "$id" -n "$name" -D .build/previous
             echo "NIGHTLY_PREVIOUS=$PWD/.build/previous/nightly.json" >> "$GITHUB_ENV"
           fi
           if ((GITHUB_RUN_ATTEMPT > 1)); then
@@ -56,7 +64,7 @@ jobs:
           fi
       - name: 验签八仓、独立制包、组合重放、安装和首聊
         run: bash .github/actions/nightly/run.sh
-      - name: 仅保留输入和验收回执
+      - name: 保留 Linux 验收回执及首次选源记录
         if: always() && hashFiles('.build/nightly/nightly.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -65,3 +73,115 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
+      - name: 从同批独立仓和验收成员准备 Windows 输入
+        id: prepare
+        env:
+          LINUX_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          py=$(uv python find --system --offline 3.15.2)
+          "$py" -B -m scripts.nightly_windows prepare
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "inputs=$(sha256sum .build/nightly/windows/inputs.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "receipt=$(sha256sum .build/nightly/nightly.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .build/nightly/windows/inputs.zip
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-native:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      attempt: ${{ steps.native.outputs.attempt }}
+      result: ${{ steps.native.outputs.result }}
+    steps:
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-inputs-${{ github.run_id }}-${{ needs.linux.outputs.attempt }}
+          path: C:\gh\build
+      - name: 核验输入并原生离线装配 Windows x64 运行时
+        id: native
+        shell: pwsh
+        working-directory: C:\gh\build
+        env:
+          INPUTS_SHA: ${{ needs.linux.outputs.inputs }}
+        run: |
+          if ((Get-FileHash inputs.zip).Hash -ne $env:INPUTS_SHA) { throw '交接输入摘要不符' }
+          uv python install 3.15.2
+          if ($LASTEXITCODE) { throw '无法准备 Python' }
+          $python = uv python find --offline --system 3.15.2
+          if ($LASTEXITCODE) { throw '找不到 Python' }
+          tar.exe -xf inputs.zip
+          if ($LASTEXITCODE) { throw '解包失败' }
+          & $python -I -B windows_native.py
+          if ($LASTEXITCODE) { throw '原生装配失败' }
+          "attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+          "result=$((Get-FileHash result.zip).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          path: C:\gh\build\result.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  windows:
+    needs: [linux, windows-native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nightly-linux-${{ github.run_id }}-${{ needs.linux.outputs.attempt }}
+          path: .build/nightly
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-inputs-${{ github.run_id }}-${{ needs.linux.outputs.attempt }}
+          path: .build/nightly/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-runtime-${{ github.run_id }}-${{ needs.windows-native.outputs.attempt }}
+          path: .build/nightly/windows
+      - name: 验签本批 Observer，构建 NSIS 整包并核对两平台
+        env:
+          LINUX_ATTEMPT: ${{ needs.linux.outputs.attempt }}
+          LINUX_SHA: ${{ needs.linux.outputs.receipt }}
+          INPUTS_SHA: ${{ needs.linux.outputs.inputs }}
+          RESULT_SHA: ${{ needs.windows-native.outputs.result }}
+        run: |
+          echo "$LINUX_SHA  .build/nightly/nightly.json" | sha256sum -c -
+          echo "$INPUTS_SHA  .build/nightly/windows/inputs.zip" | sha256sum -c -
+          echo "$RESULT_SHA  .build/nightly/windows/result.zip" | sha256sum -c -
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          gpg --batch --no-autostart --import .github/release/sources.asc
+          git verify-commit "$GITHUB_SHA"
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-mingw-w64-x86-64 nsis
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnu
+          uv python install 3.15.2
+          py=$(uv python find --system --offline 3.15.2)
+          "$py" -B -m scripts.nightly_windows bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nightly-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .build/nightly/windows/windows.json
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
