@@ -38,6 +38,12 @@ def verify_members(source, plan):
 def verify(base, source=ROOT / "locks/linux-x86_64.toml"):
     config = tomllib.loads(source.read_text())
     assert (base / "locks/linux-x86_64.toml").read_bytes() == source.read_bytes()
+    verify_candidate(
+        base, config, (base / "runtime/release/runtime-requirements.txt").read_text()
+    )
+
+
+def verify_candidate(base, config, linux_requirements):
     win = base / TARGET
     receipt = read(win / "candidate.json")
     verify_files(ROOT / "scripts", receipt["scripts"])
@@ -46,9 +52,9 @@ def verify(base, source=ROOT / "locks/linux-x86_64.toml"):
     assert name == EXE and checksum == receipt["files"][EXE]
     host = read(win / "host.json")
     assert host["platform"] == TARGET and host["runtime_included"] and not host["dirty"]
-    assert (
-        receipt["host"] == host["source_commit"] == config["sources"]["ghrah-monorepo"]
-    )
+    sources = config["sources"]
+    observer = "ghrah-observer" if "ghrah-observer" in sources else "ghrah-monorepo"
+    assert receipt["host"] == host["source_commit"] == sources[observer]
     verify_files(win, host["files"])
     runtime = win / "runtime"
     manifest = read(runtime / "runtime.json")
@@ -106,7 +112,7 @@ def verify(base, source=ROOT / "locks/linux-x86_64.toml"):
     }
     requirements = (release / "runtime-requirements.txt").read_bytes().decode()
     assert requirements == read(win / "native.json")["requirements"]
-    linux = (base / "runtime/release/runtime-requirements.txt").read_text().splitlines()
+    linux = linux_requirements.splitlines()
     assert sorted(requirements.splitlines()) == sorted([*linux, "pywin32==312"])
     print(
         f"验证通过，Windows 主版修订 {profile['revision']}，{len(pins)} 个包，{len(wheels)} 个依赖，{checksum}"

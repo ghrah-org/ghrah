@@ -10,19 +10,34 @@ import tomllib
 from pathlib import Path
 from zipfile import ZipFile
 
-from build import (
-    LOCK,
-    ROOT,
-    check_yaml,
-    checkout,
-    declaration,
-    output,
-    read,
-    require,
-    run,
-    sha,
-    write,
-)
+if __package__:
+    from .build import (
+        LOCK,
+        ROOT,
+        check_yaml,
+        checkout,
+        declaration,
+        output,
+        read,
+        require,
+        run,
+        sha,
+        write,
+    )
+else:
+    from build import (
+        LOCK,
+        ROOT,
+        check_yaml,
+        checkout,
+        declaration,
+        output,
+        read,
+        require,
+        run,
+        sha,
+        write,
+    )
 
 TARGET = "windows-x86_64"
 WHEELS = ROOT / "locks/windows-x86_64.sha256"
@@ -82,6 +97,19 @@ def prepare(work, candidate, product, cache, lock=LOCK):
         and receipt["local_revisions"] == config["local_revisions"],
         "请使用来源与修订匹配的本地候选",
     )
+    definitions = {}
+    for recipe in ("subject-project", "extensions", "recipe"):
+        definitions.update(
+            tomllib.loads((product / f"ghrah/{recipe}.toml").read_text())["packages"]
+        )
+    local = candidate / "receipts/local.toml"
+    definitions.update(tomllib.loads(local.read_text())["packages"])
+    return prepare_inputs(work, candidate, product, cache, config, definitions, local)
+
+
+def prepare_inputs(work, candidate, product, cache, config, definitions, local=None):
+    receipt = read(candidate / "candidate.json")
+    require(receipt["sources"] == config["sources"], "两平台的源码提交不同")
     release = candidate / "runtime/release"
     layout = release / "packages.toml"
     names = declaration(layout, config)
@@ -92,13 +120,6 @@ def prepare(work, candidate, product, cache, lock=LOCK):
         and receipt["profile"] == plan["assembly"]["profile"],
         "来源运行计划与回执不符",
     )
-    definitions = {}
-    for recipe in ("subject-project", "extensions", "recipe"):
-        definitions.update(
-            tomllib.loads((product / f"ghrah/{recipe}.toml").read_text())["packages"]
-        )
-    local = candidate / "receipts/local.toml"
-    definitions.update(tomllib.loads(local.read_text())["packages"])
     if "pyyaml" in config.get("desktop", {}):
         check_yaml(
             cache / "wheels",
@@ -116,7 +137,8 @@ def prepare(work, candidate, product, cache, lock=LOCK):
             archive.write(path, name)
 
         include(layout, "inputs/packages.toml")
-        include(local, "local.toml")
+        if local is not None:
+            include(local, "local.toml")
         include(release / "runtime-plan.json", "source.json")
         for path in (candidate / "tools").iterdir():
             include(path, "tools/" + path.name)
@@ -182,8 +204,7 @@ if ($LASTEXITCODE) {{ throw 'native build failed' }}
     return key
 
 
-def check_native(work, original, lock=LOCK):
-    config = tomllib.loads(lock.read_text())
+def check_native(work, original, config):
     with ZipFile(work / "result.zip") as result:
         for name in result.namelist():
             require(
@@ -239,8 +260,12 @@ def check_native(work, original, lock=LOCK):
     return plan
 
 
-def bundle(work, product, original, out, lock=LOCK):
-    plan = check_native(work, original, lock)
+def bundle(work, product, original, out, lock=LOCK, *, config=None):
+    if config is None:
+        config = tomllib.loads(lock.read_text())
+    plan = check_native(work, original, config)
+    sources = config["sources"]
+    observer = "ghrah-observer" if "ghrah-observer" in sources else "ghrah-monorepo"
     stage = work / "desktop"
     run(
         sys.executable,
@@ -259,13 +284,23 @@ def bundle(work, product, original, out, lock=LOCK):
     host = read(stage / "host.json")
     require(
         not host["dirty"]
-        and host["source_commit"]
-        == tomllib.loads(lock.read_text())["sources"]["ghrah-monorepo"]
+        and host["source_commit"] == sources[observer]
         and host["distribution"]["archive_sha256"] == sha(work / "runtime.zip")
         and sha(stage / INSTALLER)
         == (stage / (INSTALLER + ".sha256")).read_text().split()[0],
         "宿主来源或安装器摘要不符",
     )
+    if observer == "ghrah-observer":
+        for file in ("windows_install.py", "windows.nsi", "runtime.py"):
+            require(
+                host["sources"]["packaging/" + file] == sha(product / PACKAGING / file),
+                f"Windows 安装源码不符 {file}",
+            )
+        require(
+            sha(stage / "runtime/runtime.py")
+            == host["sources"]["packaging/runtime.py"],
+            "运行时脚本不符",
+        )
     shutil.copytree(work / "index", stage / "index")
     shutil.copyfile(work / "native.json", stage / "native.json")
     shutil.copyfile(WHEELS, stage / WHEELS.name)

@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from scripts import build
+from scripts import build, windows
 from scripts import nightly_history as history
 from scripts.build import ROOT, TARGET, read, require, run, sha, write
 
@@ -17,7 +17,7 @@ LAYOUT = ROOT / "locks/nightly/packages.toml"
 MEMBERS = LAYOUT.with_name("distribution-lock.json")
 REQUIREMENTS = LAYOUT.with_name("runtime-requirements.txt")
 BASELINE = LAYOUT.with_name("r31.toml")
-LOCKS = (LOCK, BASELINE, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS)
+LOCKS = (LOCK, BASELINE, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS, windows.WHEELS)
 ADMIN = {"mei", "ghrah-toolchain"}
 
 
@@ -388,12 +388,14 @@ def verify_installation(repo, out, env):
     )
 
 
-def warm(work):
+def fetch_wheels(lock, wheelhouse):
     """仅托管机器联网预热。依赖以发行仓文件名和摘要为准。"""
-    wheelhouse = work / "wheels"
-    wheelhouse.mkdir()
-    for row in build.WHEELS.read_text().splitlines():
-        digest, file = row.split()
+    for row in lock.read_text().splitlines():
+        digest, relative = row.split()
+        dest = wheelhouse / relative
+        require(dest.resolve().is_relative_to(wheelhouse.resolve()), "依赖路径越界")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        file = dest.name
         name, version, _ = file.split("-", 2)
         info = json.loads(
             build.output(
@@ -425,9 +427,13 @@ def warm(work):
             "90",
             url,
             "-o",
-            wheelhouse / file,
+            dest,
         )
-        require(sha(wheelhouse / file) == digest, f"wheel 摘要不符 {file}")
+        require(sha(dest) == digest, f"wheel 摘要不符 {file}")
+
+
+def warm(work):
+    fetch_wheels(build.WHEELS, work / "wheels")
     env = work / "warm"
     run("uv", "venv", "--python", sys.executable, env)
     for path in sorted(work.glob("*/uv-build-constraints.txt")) + sorted(

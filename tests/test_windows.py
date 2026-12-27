@@ -1,16 +1,12 @@
 """Windows 构建的输入和回传校验，不需要 SSH 或 Windows 主机。"""
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from scripts import build
-
-with patch.dict(sys.modules, build=build):
-    from scripts import windows
+from scripts import build, windows
 
 
 class WindowsBuildTests(unittest.TestCase):
@@ -55,7 +51,7 @@ class WindowsBuildTests(unittest.TestCase):
         with ZipFile(self.root / "result.zip", "w") as result:
             result.writestr("index/../unexpected", b"")
         with self.assertRaisesRegex(ValueError, "未知原生输出"):
-            windows.check_native(self.root, {})
+            windows.check_native(self.root, {}, {})
         self.assertFalse((self.root / "unexpected").exists())
 
     def test_example_cannot_substitute_main_profile(self):
