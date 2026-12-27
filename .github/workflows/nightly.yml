@@ -278,16 +278,20 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: 只清理本次运行的两个临时交接归档
+      - name: 清理本次运行的交接归档，验收失败时一并清理临时安装器
         env:
+          REMOVE_MEDIA: ${{ needs.linux.result != 'success' || needs.windows-native.result != 'success' || needs.windows.result != 'success' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY/actions"
           transfers() {
             gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
-              jq -r --arg run "$GITHUB_RUN_ID" '.artifacts[] |
-                select(.name | test("^windows-(inputs|runtime)-" + $run + "-[0-9]+$")) | .id'
+              jq -r --arg run "$GITHUB_RUN_ID" --arg remove "$REMOVE_MEDIA" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+                .artifacts[] | select(
+                  (.name | test("^windows-(inputs|runtime)-" + $run + "-[0-9]+$")) or
+                  ($remove == "true" and (.name | test("^nightly-media-(linux|windows)-" + $run + "-" + $attempt + "$")))
+                ) | .id'
           }
           ids=$(transfers)
           for id in $ids; do

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from verify_linux import desktop
+from verify_linux import desktop, diagnostics
 
 
 class SessionTests(unittest.TestCase):
@@ -53,6 +53,31 @@ class SessionTests(unittest.TestCase):
                 self.assertIn(value, notes)
             for value in ("private", "subject", str(log)):
                 self.assertNotIn(value, notes)
+
+    def test_shutdown_list_does_not_identify_failed_services(self):
+        with tempfile.TemporaryDirectory() as folder:
+            instance = Path(folder)
+            (instance / "current").mkdir()
+            (instance / "current/runtime-plan.json").write_text(
+                json.dumps(
+                    {
+                        "services": {
+                            "core-abilities": {},
+                            "agentconf-client": {},
+                            "names": {},
+                        }
+                    }
+                )
+            )
+            error = "回复等待到期，不能据此判定端点失效，Manager 已停止 ['agentconf-client', 'names']"
+            result = diagnostics(instance, {"error": error})
+            self.assertEqual(result["services"], [])
+            self.assertEqual(result["codes"], ["RPC_TIMEOUT"])
+            result = diagnostics(
+                instance, {"error": "core-abilities 启动失败 RPC_TIMEOUT：" + error}
+            )
+            self.assertEqual(result["services"], ["core-abilities"])
+            self.assertEqual(result["codes"], ["RPC_TIMEOUT"])
 
     def test_stop_failure_still_fails_healthy_session(self):
         run = Mock(side_effect=['{"data":{}}', RuntimeError("stop failed")])

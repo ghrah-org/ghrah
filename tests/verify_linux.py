@@ -50,7 +50,10 @@ def diagnostics(instance, status):
                     if type(record.get("kernel_exit_code")) is int:
                         result["kernel_exit_code"] = record["kernel_exit_code"]
                     errors.append(str(record.get("error", "")))
-    text = " ".join(errors)
+    # 正常收尾列表里的名称只表示已停止，不能归为故障服务。
+    text = " ".join(error.partition("，Manager 已停止")[0] for error in errors)
+    if "回复等待到期，不能据此判定端点失效" in text:
+        text += " RPC_TIMEOUT"
     plan = instance / "current/runtime-plan.json"
     if plan.is_file():
         result["services"] = [
