@@ -1,32 +1,6 @@
-# Linux 主版。来源与归档均来自独立验收，观察分支不会改变本次选择。
-python = "3.15.2"
-version = "0.3.0-alpha.1"
-revision = 31
-layout_sha256 = "243f4d8c75c21668bf7a7d5224159104632d2a1291191c7c62e659588df84add"
-members_sha256 = "c8b92272c897821100613185328b9230afcfbfc1a0d0e263aa68700e32ee3c0d"
-
-[sources]
-mei = "841623ca8af8628eef53eedab9744779d085d8a1"
-ghrah-toolchain = "8a9f7cac14a49d679c160d1cee866eca218839a2"
-ghrah-kernel = "66ac8bf9dabc796a4ad1bc08a4cdeaea23e5d50e"
-ghrah-service-manager = "1189cd31b02276bb9bfe4a76ccfcbb7ea7e366f2"
-ghrah-core = "cd88a5386026cc4a33c5c5b2c857673093d1e28a"
-ghrah-observer = "1fe2e34c7024fe577c20dc98809eaa21a12034da"
-ghrah-agent = "bf5eab946a1f4b92613210dd3cbb45497ec03ac6"
-ghrah-agentconf-client = "3afc8150f519a25743bd9bc58e632888042a40ae"
-
-[tools]
-mei_sha256 = "fa45c43e6f43871e53e4e8ecf78062a67129d0ca720096c602aa4d6c8ef7c34c"
-toolchain_sha256 = "3c44943b9d0b0c3fd2b9c3ed61975fb1806a95a5322da4c3cb3bfafbc44292f9"
-
-[archives]
-ghrah = "459cc923d71bc8af6a32be2b4b9517079e38eecee96c71968eb049eaa15ea40a"
-ghrah-toolchain = "b90e31e7d4bda9507b0dd3cb3986778e9f582fbb322eeba28b9e0e611f94de12"
-mei = "0bf7d1c6fbe1bb835fb5f7b9ccc5f0c69524c64e1780b737581f3ec9bf3e6d5a"
-
-[admin_revisions]
-mei = 2
-ghrah-toolchain = 2
+# 每次新运行从各独立仓解析主线。修订 31 仅用于复建和已知归档对照。
+branch = "main"
+optional_workspace_members = ["fs/0.4.0/ability.yaml"]
 
 # 仓库名 → 包名 → 仓内配方入口。路径相对于该仓的检出根。
 [recipes.ghrah-kernel]

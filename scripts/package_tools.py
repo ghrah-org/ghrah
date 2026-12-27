@@ -1,5 +1,6 @@
 """用已构建的工具 wheel 原样分包，供日期发行和日构建共用。"""
 
+import json
 import shutil
 import sys
 import tomllib
@@ -51,9 +52,29 @@ def indexes(work, config):
         definitions[name] = tomllib.loads(recipe.read_text())["packages"][name]
         (wheel,) = (out / "tools").glob(name.replace("-", "_") + "-*.whl")
         inputs[name] = [(f"lib/{name}/{wheel.name}", wheel)]
-    archives = revised_packages(
-        work, definitions, inputs, config["admin_revisions"], "linux-x86_64"
+    revisions = json.loads((work / "admin.json").read_bytes())
+    archives = revised_packages(work, definitions, inputs, revisions, "linux-x86_64")
+    # 只允许项目服务增加发行仓明确批准的工作区资源，保留其余资源约束。
+    layout = work / "selection/packages.toml"
+    document = tomlkit.parse(layout.read_text())
+    resource = document["resources"]["workspace-abilities"]
+    package = resource["package"]
+    root = work / "parts" / package / "packages" / package / "control"
+    files = json.loads((root / "files.json").read_bytes())
+    prefix = "abilities/workspace/"
+    members = sorted(
+        f["path"][len(prefix) :] for f in files if f["path"].startswith(prefix)
     )
+    required = set(resource["members"])
+    if (
+        not required
+        <= set(members)
+        <= required.union(config["optional_workspace_members"])
+    ):
+        raise ValueError("项目服务工作区资源超出发行仓允许的范围")
+    if set(members) != required:
+        resource["members"] = members
+        layout.write_text(tomlkit.dumps(document))
     build_index(
         out / "admin", [work / "revised" / entry["file"] for entry in archives.values()]
     )

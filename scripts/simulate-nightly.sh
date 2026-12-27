@@ -11,6 +11,13 @@ NIGHTLY_WHEELS=$(realpath -e "$2")
 mkdir -- "$3"
 out=$(realpath "$3")
 cd "$(dirname "$0")/.."
+state=${NIGHTLY_STATE:-"$PWD/.build/nightly-history"}
+mkdir -p "$state"
+state=$(realpath "$state")
+exec 9>"$state/lock"
+flock 9
+unset NIGHTLY_PREVIOUS
+if [[ -f "$state/latest.json" ]]; then export NIGHTLY_PREVIOUS="$state/latest.json"; fi
 GITHUB_SHA=$(git rev-parse HEAD)
 GITHUB_RUN_ID="local-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 GITHUB_STEP_SUMMARY="$out/summary.md"
@@ -20,3 +27,6 @@ git clone -q --no-local --depth=1 --revision="$GITHUB_SHA" . "$out/checkout"
 cd "$out/checkout"
 echo "本地演练 $GITHUB_RUN_ID · $GITHUB_SHA"
 bash .github/actions/nightly/run.sh 2>&1 | tee "$out/run.log"
+cp .build/nightly/nightly.json "$state/$GITHUB_RUN_ID.json"
+cp "$state/$GITHUB_RUN_ID.json" "$state/latest.tmp"
+mv "$state/latest.tmp" "$state/latest.json"

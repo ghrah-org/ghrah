@@ -16,6 +16,8 @@ nightly_step() {
     echo '::endgroup::'
 }
 nightly_step freeze
+NIGHTLY_SNAPSHOT_SHA256=$(sha256sum .build/nightly/snapshot.json | cut -d" " -f1)
+export NIGHTLY_SNAPSHOT_SHA256
 record_result() {
     exit_code=$?
     export RESULT=failure

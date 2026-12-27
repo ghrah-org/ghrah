@@ -1,4 +1,4 @@
-"""日构建只能复建已审核的组合，观察到的变化不自动进入发行版。"""
+"""验证主线选源、锁定批次和历史复建。"""
 
 import os
 import subprocess
@@ -29,6 +29,8 @@ class NightlyTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
+                    "NIGHTLY_PREVIOUS": "",
+                    "NIGHTLY_MODE": "main",
                     "GITHUB_SHA": "a" * 40,
                     "GITHUB_EVENT_NAME": "schedule",
                     "GITHUB_RUN_ID": "12",
@@ -47,12 +49,12 @@ class NightlyTests(unittest.TestCase):
             ),
         ):
             batch = nightly.inputs()
-            original = batch["sources"].copy()
+            original = batch["baseline_sources"].copy()
             with patch.object(nightly, "inputs", return_value=batch):
                 nightly.freeze()
         record = build.read(self.report)
-        self.assertEqual(record["sources"], original)
-        self.assertEqual(record["observations"]["mei"]["state"], "unselected")
+        self.assertEqual(record["sources"], dict.fromkeys(original, head))
+        self.assertEqual(record["observations"]["mei"]["state"], "main")
         self.assertEqual(record["observations"]["mei"]["head"], head)
 
     def test_unavailable_is_not_unchanged(self):
@@ -93,13 +95,14 @@ class NightlyTests(unittest.TestCase):
 
     def test_reject_unreviewed_member_lock(self):
         batch = nightly.inputs()
+        batch["sources"] = batch["baseline_sources"]
         profile = {key: batch[key] for key in ("version", "revision", "target")}
         profile["id"] = "ghrah"
         build.write(
             self.root / "candidate.json",
             {
                 "distribution": {"commit": batch["commit"], "dirty": False},
-                "sources": batch["sources"],
+                "sources": batch["baseline_sources"],
                 "profile": profile,
             },
         )

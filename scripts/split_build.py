@@ -9,13 +9,15 @@ import tempfile
 from pathlib import Path
 
 from scripts import build
+from scripts import nightly_history as history
 from scripts.build import ROOT, TARGET, read, require, run, sha, write
 
 LOCK = ROOT / ".github/nightly.toml"
 LAYOUT = ROOT / "locks/nightly/packages.toml"
 MEMBERS = LAYOUT.with_name("distribution-lock.json")
 REQUIREMENTS = LAYOUT.with_name("runtime-requirements.txt")
-LOCKS = (LOCK, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS)
+BASELINE = LAYOUT.with_name("r31.toml")
+LOCKS = (LOCK, BASELINE, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS)
 ADMIN = {"mei", "ghrah-toolchain"}
 
 
@@ -99,7 +101,8 @@ def bootstrap(work, config, tools):
             cwd=repo,
         )
         (file,) = tools.glob(name.replace("-", "_") + "-*.whl")
-        require(sha(file) == config["tools"][pin], f"工具归档不符 {name}")
+        if config["sources"][name] == config["baseline_sources"][name]:
+            require(sha(file) == config["tools"][pin], f"工具归档不符 {name}")
         return {
             "commit": config["sources"][name],
             "wheel": file.name,
@@ -182,7 +185,10 @@ def verify_record(record, name, commit, expected):
         f"配方来源或提供方不符 {name}",
     )
     entry = record["archives"][name]
-    require(entry["sha256"] == expected, f"独立包与已验收摘要不符 {name}")
+    require(
+        expected is None or entry["sha256"] == expected,
+        f"独立包与已验收摘要不符 {name}",
+    )
     return entry
 
 
@@ -193,12 +199,12 @@ def verify_part(dest, name, commit, expected):
         file.name == entry["file"]
         and not file.is_symlink()
         and file.stat().st_size == entry["size"]
-        and sha(file) == entry["sha256"] == expected,
+        and sha(file) == entry["sha256"],
         f"独立包与已验收摘要不符 {name}",
     )
 
 
-def packages(work, config, wheels):
+def packages(work, config, wheels, ledger):
     require(
         platform.python_version() == config["python"]
         and f"{sys.platform}-{platform.machine()}" == TARGET,
@@ -237,7 +243,14 @@ def packages(work, config, wheels):
                 dest,
                 cwd=work,
             )
-            verify_part(dest, name, config["sources"][repo], pins[name])
+            verify_part(
+                dest,
+                name,
+                config["sources"][repo],
+                pins[name]
+                if config["sources"][repo] == config["baseline_sources"][repo]
+                else None,
+            )
             shutil.copyfile(dest / "build.json", receipts / f"{name}.json")
             wheels.extend((dest / "packages" / name / "data").rglob("*.whl"))
     for repo, commit in config["sources"].items():
@@ -246,8 +259,19 @@ def packages(work, config, wheels):
     selection.mkdir()
     shutil.copyfile(LAYOUT, selection / LAYOUT.name)
     write(selection / "origin.json", {"target": TARGET, "sources": config["sources"]})
+    revisions = history.admin_revisions(work, config, ledger)
+    write(work / "admin.json", revisions)
     run(python, "-I", "-B", ROOT / "scripts/package_tools.py", work, LOCK)
-    build.check_index(selection / "index", set(pins))
+    members = build.check_index(selection / "index", set(pins))
+    for item in members:
+        history.remember(ledger, item["id"], item)
+    digests = {item["id"]: item["sha256"] for item in members}
+    layout = sha(selection / LAYOUT.name)
+    revision = config["revision"]
+    if digests != pins or layout != config["layout_sha256"]:
+        revision = history.allocate(
+            ledger, "ghrah", [digests, layout, sha(REQUIREMENTS)], config["serial"]
+        )
     build.lock_dependencies(work, sorted(wheels), out / "wheels")
     require(
         sha(selection / REQUIREMENTS.name) == sha(REQUIREMENTS), "运行依赖解算与锁不符"
@@ -263,9 +287,17 @@ def packages(work, config, wheels):
         "--out",
         out / "runtime",
         "--revision",
-        str(config["revision"]),
+        str(revision),
     )
     (out / "locks").mkdir()
+    write(
+        out / "locks/snapshot.json",
+        {
+            "sources": config["sources"],
+            "admin_revisions": revisions,
+            "revision": revision,
+        },
+    )
     for lock in LOCKS:
         shutil.copyfile(lock, out / "locks" / lock.name)
     write(
@@ -292,6 +324,8 @@ def packages(work, config, wheels):
             },
         },
     )
+
+    return revision
 
 
 def linux(work, config):
