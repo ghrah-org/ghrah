@@ -1,0 +1,24 @@
+# 本地双平台升级候选，保留日期版的正式来源锁。
+python = "3.15.2"
+version = "0.3.0-alpha.1"
+revision = 25
+layout_sha256 = "243f4d8c75c21668bf7a7d5224159104632d2a1291191c7c62e659588df84add"
+
+[sources]
+ghrah-monorepo = "75b36e317d57b9ae41e3d14789db461c72126a34"
+mei = "841623ca8af8628eef53eedab9744779d085d8a1"
+ghrah-toolchain = "8a9f7cac14a49d679c160d1cee866eca218839a2"
+
+[tools]
+mei_sha256 = "fa45c43e6f43871e53e4e8ecf78062a67129d0ca720096c602aa4d6c8ef7c34c"
+toolchain_sha256 = "3c44943b9d0b0c3fd2b9c3ed61975fb1806a95a5322da4c3cb3bfafbc44292f9"
+
+[local_revisions]
+ghrah-core = 5
+ghrah-subject = 6
+mei = 2
+ghrah-toolchain = 2
+
+[desktop]
+pyyaml = "6.0.5"
+webkit_sha256 = "b53669567d7f43489f61a343c18a50a39f4343217ec8b29c94e3f29087e52705"

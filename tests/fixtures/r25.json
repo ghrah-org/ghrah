@@ -1,0 +1,15 @@
+{
+  "files": {
+    "candidate.json": "3eda179fb97d86e840d37f90e59b62010eb5196586a020f1a6ca127b93fd0f18",
+    "linux-x86_64/ghrah-desktop.run": "fff1516e9f59350df897fccbbb905420cd6d2d783486814c161db959fd7c97b4",
+    "locks/linux-x86_64.toml": "8f5ffd1010d578d8ee7d8b122004f589373279d27f1a652080bfd933b933378d",
+    "updates/artifacts.json": "f67cc3984d16ca5d6feb2a7346d8938d503dd000019151fe01b42e2fbd0ffdd6",
+    "windows-x86_64/candidate.json": "f10710ffdf0b778b25fc30b2ed1be92382ddadf7dee8423420b7d5df31de6b7f",
+    "windows-x86_64/ghrah-desktop-windows-x86_64.exe": "5ce110a472aa5d703534bb947715bf6ce86d30f1409299c23ec507adccc7cc81"
+  },
+  "plans": {
+    "linux-x86_64": "fbe91a4ca6f8a08f729486e047acf880988fb869a9e40d175fe1f4bbfd205a50",
+    "windows-x86_64": "02cf812712e8f16645d28924f1191fc1a610bdd1b1ad63716edb7b20710cc7d9"
+  },
+  "revision": 25
+}

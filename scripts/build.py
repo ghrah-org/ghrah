@@ -252,7 +252,7 @@ def check_index(root, names):
     return items
 
 
-def assemble(work, product, config, python, names, archives, wheels):
+def assemble(work, product, config, python, names, archives, wheels, lock=LOCK):
     selection = work / "selection"
     selection.mkdir()
     out = work / "candidate"
@@ -264,7 +264,7 @@ def assemble(work, product, config, python, names, archives, wheels):
     shutil.copyfile(
         product / "examples/ghrah/packages.toml", selection / "packages.toml"
     )
-    run(python, "-I", ROOT / "scripts/assemble.py", work, LOCK)
+    run(python, "-I", ROOT / "scripts/assemble.py", work, lock)
     check_index(out / "admin", {"mei", "ghrah-toolchain"})
     check_index(selection / "index", names)
     lock_dependencies(work, wheels, out / "wheels")
@@ -341,8 +341,39 @@ def export_desktop(work, product, python, source_commit, arch_usr):
     )
 
 
+def webkit_digest(portable):
+    """把库、辅助进程、符号链接和许可一起锁定，避免误用其他构建机的库。"""
+    files = {}
+    for name in ("webkit", "licenses"):
+        for path in sorted((portable / name).rglob("*")):
+            key = path.relative_to(portable).as_posix()
+            if path.is_symlink():
+                require(
+                    path.resolve(strict=True).is_relative_to(portable),
+                    "WebKit 链接越界",
+                )
+                files[key] = {"link": os.readlink(path)}
+            elif path.is_file():
+                files[key] = sha(path)
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def check_yaml(folder, requirements, expected):
+    wheels = list(folder.glob("pyyaml-*.whl"))
+    require(
+        len(wheels) == 1
+        and wheels[0].name.startswith(f"pyyaml-{expected}-cp315-")
+        and f"pyyaml=={expected}" in requirements.splitlines(),
+        "PyYAML 离线池与候选版本不符",
+    )
+
+
 def build(args):
-    config = tomllib.loads(LOCK.read_text())
+    lock = args.lock.resolve(strict=True)
+    config = tomllib.loads(lock.read_text())
+    deps = config.get("desktop", {})
+    if deps.get("webkit_sha256") and not args.packages_only:
+        require(args.arch_usr, "此候选需要 --arch-usr 提供已核验的 WebKit")
     require(
         platform.python_version() == config["python"]
         and f"{sys.platform}-{platform.machine()}" == TARGET,
@@ -380,10 +411,22 @@ def build(args):
         archives, wheels = members(
             python, work, product, config, names, out / "receipts"
         )
-        profile = assemble(work, product, config, python, names, archives, wheels)
+        profile = assemble(work, product, config, python, names, archives, wheels, lock)
+        if "pyyaml" in deps:
+            check_yaml(
+                out / "wheels",
+                (out / "runtime/release/runtime-requirements.txt").read_text(),
+                deps["pyyaml"],
+            )
         if not args.packages_only:
             desktop(work, product, python, config, args.arch_usr)
+            if "webkit_sha256" in deps:
+                require(
+                    webkit_digest(out / TARGET / "portable") == deps["webkit_sha256"],
+                    "WebKit 交付文件与锁不匹配",
+                )
         shutil.copytree(ROOT / "locks", out / "locks")
+        shutil.copyfile(lock, out / "locks" / LOCK.name)
         files = [
             p
             for p in out.rglob("*")
@@ -430,6 +473,7 @@ def main():
         action="store_true",
         help="仅装配主版，交由平台任务制作安装器",
     )
+    parser.add_argument("--lock", type=Path, default=LOCK, help="受信任的候选来源锁")
     for arg in ("monorepo", "mei", "toolchain", "wheels", "out"):
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument(

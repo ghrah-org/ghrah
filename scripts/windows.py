@@ -13,6 +13,7 @@ from zipfile import ZipFile
 from build import (
     LOCK,
     ROOT,
+    check_yaml,
     checkout,
     declaration,
     output,
@@ -69,8 +70,12 @@ def portable(file):
             )
 
 
-def prepare(work, candidate, product, cache):
-    config = tomllib.loads(LOCK.read_text())
+def prepare(work, candidate, product, cache, lock=LOCK):
+    config = tomllib.loads(lock.read_text())
+    require(
+        (candidate / "locks" / LOCK.name).read_bytes() == lock.read_bytes(),
+        "两平台候选来源锁不同",
+    )
     receipt = read(candidate / "candidate.json")
     require(
         receipt["sources"] == config["sources"]
@@ -94,6 +99,12 @@ def prepare(work, candidate, product, cache):
         )
     local = candidate / "receipts/local.toml"
     definitions.update(tomllib.loads(local.read_text())["packages"])
+    if "pyyaml" in config.get("desktop", {}):
+        check_yaml(
+            cache / "wheels",
+            (release / "runtime-requirements.txt").read_text(),
+            config["desktop"]["pyyaml"],
+        )
     with ZipFile(work / "inputs.zip", "x") as archive:
 
         def include(path, name):
@@ -171,8 +182,8 @@ if ($LASTEXITCODE) {{ throw 'native build failed' }}
     return key
 
 
-def check_native(work, original):
-    config = tomllib.loads(LOCK.read_text())
+def check_native(work, original, lock=LOCK):
+    config = tomllib.loads(lock.read_text())
     with ZipFile(work / "result.zip") as result:
         for name in result.namelist():
             require(
@@ -228,8 +239,8 @@ def check_native(work, original):
     return plan
 
 
-def bundle(work, product, original, out):
-    plan = check_native(work, original)
+def bundle(work, product, original, out, lock=LOCK):
+    plan = check_native(work, original, lock)
     stage = work / "desktop"
     run(
         sys.executable,
@@ -249,7 +260,7 @@ def bundle(work, product, original, out):
     require(
         not host["dirty"]
         and host["source_commit"]
-        == tomllib.loads(LOCK.read_text())["sources"]["ghrah-monorepo"]
+        == tomllib.loads(lock.read_text())["sources"]["ghrah-monorepo"]
         and host["distribution"]["archive_sha256"] == sha(work / "runtime.zip")
         and sha(stage / INSTALLER)
         == (stage / (INSTALLER + ".sha256")).read_text().split()[0],
@@ -295,7 +306,9 @@ def main():
     parser.add_argument(
         "--ssh", required=True, help="运行 PowerShell 的 Windows x64 主机别名"
     )
+    parser.add_argument("--lock", type=Path, default=LOCK)
     args = parser.parse_args()
+    lock = args.lock.resolve(strict=True)
     work = args.work.resolve()
     out = args.out.absolute()
     require(not out.exists() and not out.is_symlink(), "输出目录已存在")
@@ -305,11 +318,11 @@ def main():
     checkout(
         args.monorepo,
         product,
-        tomllib.loads(LOCK.read_text())["sources"]["ghrah-monorepo"],
+        tomllib.loads(lock.read_text())["sources"]["ghrah-monorepo"],
     )
-    plan = prepare(work, args.candidate, product, args.dependencies)
+    plan = prepare(work, args.candidate, product, args.dependencies, lock)
     transfer(work, args.ssh)
-    bundle(work, product, plan, out)
+    bundle(work, product, plan, out, lock)
 
 
 if __name__ == "__main__":

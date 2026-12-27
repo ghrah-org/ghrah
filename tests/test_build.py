@@ -81,3 +81,27 @@ class BuildTests(unittest.TestCase):
         archive.write_bytes(b"broken")
         with self.assertRaisesRegex(ValueError, "摘要"):
             build.check_index(self.root, {"ghrah"})
+
+    def test_only_locked_yaml_for_python315(self):
+        wheel = self.root / "pyyaml-6.0.5-cp315-cp315-linux.whl"
+        wheel.touch()
+        build.check_yaml(self.root, "pyyaml==6.0.5\n", "6.0.5")
+        with self.assertRaisesRegex(ValueError, "PyYAML"):
+            build.check_yaml(self.root, "pyyaml==6.0.3", "6.0.5")
+        (self.root / "pyyaml-6.0.3-cp315-cp315-linux.whl").touch()
+        with self.assertRaisesRegex(ValueError, "PyYAML"):
+            build.check_yaml(self.root, "pyyaml==6.0.5", "6.0.5")
+
+    def test_webkit_digest_covers_links_and_contents(self):
+        lib = self.root / "webkit"
+        lib.mkdir()
+        (lib / "a").write_bytes(b"library")
+        digest = build.webkit_digest(self.root)
+        (lib / "b").symlink_to("a")
+        linked = build.webkit_digest(self.root)
+        self.assertNotEqual(digest, linked)
+        (lib / "a").write_bytes(b"other")
+        self.assertNotEqual(linked, build.webkit_digest(self.root))
+        (lib / "outside").symlink_to(self.root.parent)
+        with self.assertRaisesRegex(ValueError, "越界"):
+            build.webkit_digest(self.root)

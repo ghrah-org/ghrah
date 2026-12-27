@@ -1,8 +1,8 @@
 """从本地候选和仓内锁独立核对 Windows 整包，无须访问构建机。"""
 
+import argparse
 import hashlib
 import json
-import sys
 import tomllib
 from pathlib import Path
 
@@ -35,8 +35,9 @@ def verify_members(source, plan):
         assert other["files"] == original["files"], name
 
 
-def verify(base):
-    config = tomllib.loads((ROOT / "locks/linux-x86_64.toml").read_text())
+def verify(base, source=ROOT / "locks/linux-x86_64.toml"):
+    config = tomllib.loads(source.read_text())
+    assert (base / "locks/linux-x86_64.toml").read_bytes() == source.read_bytes()
     win = base / TARGET
     receipt = read(win / "candidate.json")
     verify_files(ROOT / "scripts", receipt["scripts"])
@@ -115,4 +116,8 @@ def verify(base):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("请启用断言")
-    verify(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base", type=Path)
+    parser.add_argument("--lock", type=Path, default=ROOT / "locks/linux-x86_64.toml")
+    args = parser.parse_args()
+    verify(args.base, args.lock)
