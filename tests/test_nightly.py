@@ -1,0 +1,152 @@
+"""日构建只能复建已审核的组合，观察到的变化不自动进入发行版。"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts import build, compare_delivery, nightly
+
+
+class NightlyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.report = self.root / "nightly.json"
+        self.enterContext(
+            patch.multiple(
+                nightly,
+                BASE=self.root,
+                REPORT=self.report,
+                CANDIDATE=self.root / "candidate",
+            )
+        )
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "GITHUB_SHA": "a" * 40,
+                    "GITHUB_EVENT_NAME": "schedule",
+                    "GITHUB_RUN_ID": "12",
+                    "GITHUB_RUN_ATTEMPT": "1",
+                    "GITHUB_STEP_SUMMARY": str(self.root / "summary"),
+                },
+            )
+        )
+
+    def test_only_upstream_changed(self):
+        head = "b" * 40
+        with (
+            patch.object(build, "output", side_effect=["a" * 40, ""]),
+            patch.object(
+                subprocess, "check_output", return_value=f"{head}\trefs/heads/main\n"
+            ),
+        ):
+            batch = nightly.inputs()
+            original = batch["sources"].copy()
+            batch["policy"]["watch"] = {"mei": "main"}
+            with patch.object(nightly, "inputs", return_value=batch):
+                nightly.freeze()
+        record = build.read(self.report)
+        self.assertEqual(record["sources"], original)
+        self.assertEqual(record["observations"]["mei"]["state"], "unselected")
+        self.assertEqual(record["observations"]["mei"]["head"], head)
+
+    def test_unavailable_is_not_unchanged(self):
+        with patch.object(
+            subprocess, "check_output", side_effect=subprocess.TimeoutExpired("git", 30)
+        ):
+            self.assertEqual(
+                nightly.observe("mei", "main", "a" * 40)["state"], "unavailable"
+            )
+
+    def test_attempt_cannot_reuse_previous_receipt(self):
+        batch = dict(nightly.inputs(), result="pending")
+        build.write(self.report, batch)
+        with (
+            patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"),
+            patch.object(sys, "argv", ["nightly", "finish"]),
+            self.assertRaisesRegex(ValueError, "尝试次数"),
+        ):
+            nightly.main()
+        self.assertEqual(build.read(self.report), batch)
+
+    def test_failed_build_never_releases_an_installer(self):
+        nightly.finish(dict(nightly.inputs(), observations={}), "failure")
+        record = build.read(self.report)
+        self.assertEqual(record["result"], "failure")
+        self.assertNotIn("installer_sha256", record)
+
+    def test_final_check_detects_replacement(self):
+        batch = dict(nightly.inputs(), verified={"candidate_sha256": "a" * 64})
+        with (
+            patch.object(nightly, "check", return_value={"candidate_sha256": "b" * 64}),
+            self.assertRaisesRegex(ValueError, "受验批次"),
+        ):
+            nightly.finish(batch, "success")
+        self.assertEqual(build.read(self.report)["result"], "failure")
+
+    def test_reject_unreviewed_member_lock(self):
+        batch = nightly.inputs()
+        profile = {key: batch[key] for key in ("version", "revision", "target")}
+        profile["id"] = "ghrah"
+        build.write(
+            self.root / "candidate.json",
+            {
+                "distribution": {"commit": batch["commit"], "dirty": False},
+                "sources": batch["sources"],
+                "profile": profile,
+            },
+        )
+        release = self.root / "runtime/release"
+        release.mkdir(parents=True)
+        build.write(release / "runtime-plan.json", {"assembly": {"profile": profile}})
+        build.write(release / "distribution-lock.json", {})
+        (self.root / "locks").mkdir()
+        for lock in (build.LOCK, build.WHEELS):
+            (self.root / "locks" / lock.name).write_bytes(lock.read_bytes())
+        with self.assertRaisesRegex(ValueError, "组合锁"):
+            nightly.check(batch, self.root)
+
+    def test_delivery_must_match_reviewed_receipt_and_package_identity(self):
+        package = self.root / "test.ghpkg"
+        package.write_bytes(b"new")
+        receipt = self.root / "receipt.json"
+        item = {
+            "file": package.name,
+            "size": 3,
+            "sha256": build.sha(package),
+            "version": "1",
+            "revision": 2,
+            "requires": [],
+        }
+        build.write(
+            receipt,
+            {
+                "schema": 1,
+                "source": "b" * 40,
+                "source_mode": "commit",
+                "target": build.TARGET,
+                "packages": {"test": item},
+            },
+        )
+        baseline = {"test": dict(item, revision=1, sha256="0" * 64)}
+        digest = build.sha(receipt)
+
+        def compare():
+            return compare_delivery.compare(baseline, self.root, digest, ["test"])
+
+        self.assertTrue(compare()["packages"]["test"]["changed"])
+        baseline["test"]["revision"] = 2
+        with self.assertRaisesRegex(ValueError, "不同字节"):
+            compare()
+        package.write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "独立归档"):
+            compare()
+        receipt.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "回执摘要"):
+            compare()

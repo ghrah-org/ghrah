@@ -47,48 +47,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: ./.github/actions/source
-        with:
-          scope: sources
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26.13.0'
-          package-manager-cache: false
-      - name: 安装隔离构建工具
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap
-          if ! bwrap --unshare-net --ro-bind / / true; then
-            # Ubuntu 24.04 对用户命名空间有限制，仅给系统 bwrap 声明此能力。
-            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
-              'profile ghrah-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo apparmor_parser -r
-            bwrap --unshare-net --ro-bind / / true
-          fi
-      - name: 校验并安装 pnpm
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.28.0.tgz -o pnpm.tgz
-          echo '8734f451508621cbcdfb5fe408b2e6057574394f3102d5bbc02184658afe2878a8b5605422fc6d2cbc5eb99fa5435441741c647859f50d84b144847707f3eb26  pnpm.tgz' | sha512sum -c -
-          tar -xzf pnpm.tgz package/pnpm
-          sudo install -m755 package/pnpm /usr/local/bin/pnpm
-          /usr/local/bin/pnpm --version | grep -Fx 12.28.0
-          echo /usr/local/bin >> "$GITHUB_PATH"
-      - name: 按上游锁取回 Linux 和 Windows 的 wheel
-        run: python3.15 -B scripts/ci.py wheels
-      - name: 准备 Python 离线缓存
-        run: python3.15 -B scripts/ci.py warm
-      - name: 准备 Web 离线缓存
-        env:
-          PNPM_HOME: ${{ runner.temp }}/pnpm-home
-        run: |
-          cd "$BASE/ghrah-monorepo"
-          pnpm_config_store_dir="$PNPM_HOME/store" bash "$GITHUB_WORKSPACE/.github/actions/source/log.sh" pnpm install --frozen-lockfile --ignore-scripts
-      - name: 从三个固定提交装配主发行版
-        env:
-          PNPM_HOME: ${{ runner.temp }}/pnpm-home
-        run: |
-          bash .github/actions/source/log.sh python3.15 -B scripts/ci.py packages
-          tar -C "$BASE" -czf "$BASE/candidate.tgz" candidate
+      - uses: ./.github/actions/packages
+      - run: tar -C "$BASE" -czf "$BASE/candidate.tgz" candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
@@ -144,22 +104,8 @@ jobs:
         with:
           name: packages
           path: .build/ci-run
-      - name: 准备 Linux 编译与离线安装依赖
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
-          tar -C "$BASE" -xzf "$BASE/candidate.tgz"
-          uv venv --python 3.15.2 "$BASE/tools"
-          uv pip install --python "$BASE/tools/bin/python" --require-hashes -r "$BASE/candidate/tools/requirements.txt"
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo fetch --locked --manifest-path "$BASE/ghrah-monorepo/ghrah-observer-tauri/Cargo.toml"
-      - name: 构建 Linux 安装器并复装索引
-        run: |
-          bash .github/actions/source/log.sh python3.15 -B scripts/ci.py linux
-      - name: 冷安装、启动与重复安装
-        run: |
-          export GHRAH_DESKTOP_INSTALLER="$PWD/$BASE/candidate/linux-x86_64/ghrah-desktop.run"
-          bash .github/actions/source/log.sh uv run --no-project --python 3.15.2 --with pytest python -m pytest --noconftest -o addopts='' -q "$BASE/ghrah-monorepo/ghrah-observer-tauri/tests/test_installer.py::test_cold_install_and_reopen"
+      - run: tar -C "$BASE" -xzf "$BASE/candidate.tgz"
+      - uses: ./.github/actions/linux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux

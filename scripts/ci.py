@@ -43,7 +43,7 @@ def sources(all_repos):
         )
 
 
-def fetch_wheels(product, chain, dest):
+def fetch_wheels(product, chain, dest, *, linux_only=False):
     urls = {}
     for repo in (product, chain):
         for package in tomllib.loads((repo / "uv.lock").read_text())["package"]:
@@ -55,6 +55,8 @@ def fetch_wheels(product, chain, dest):
         (build.WHEELS, dest / "linux"),
         (windows.WHEELS, dest / "windows"),
     ):
+        if linux_only and lock == windows.WHEELS:
+            continue
         for row in lock.read_text().splitlines():
             digest, name = row.split()
             url = urls["sha256:" + digest]
@@ -105,7 +107,7 @@ def warm_tools():
         build.run("uv", "pip", "install", "--python", py, "-r", constraints)
 
 
-def packages():
+def packages(*, linux_only=False):
     build.run(
         sys.executable,
         "-B",
@@ -126,7 +128,8 @@ def packages():
         not build.read(CANDIDATE / "candidate.json")["distribution"]["dirty"],
         "发行仓不干净",
     )
-    windows.prepare(BASE, CANDIDATE, PRODUCT, BASE / "deps-cache/windows")
+    if not linux_only:
+        windows.prepare(BASE, CANDIDATE, PRODUCT, BASE / "deps-cache/windows")
 
 
 def linux():
@@ -148,12 +151,15 @@ def win():
 
 
 def main():
+    linux_only = os.environ.get("GHRAH_CI_LINUX_ONLY") == "true"
     actions = {
         "sources": lambda: sources(True),
         "product": lambda: sources(False),
-        "wheels": lambda: fetch_wheels(PRODUCT, CHAIN, BASE / "deps-cache"),
+        "wheels": lambda: fetch_wheels(
+            PRODUCT, CHAIN, BASE / "deps-cache", linux_only=linux_only
+        ),
         "warm": warm_tools,
-        "packages": packages,
+        "packages": lambda: packages(linux_only=linux_only),
         "linux": linux,
         "windows": win,
     }

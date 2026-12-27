@@ -2,6 +2,24 @@
 
 本文面向维护者。下载和安装说明见 [README](README.md)。参与开发前请阅读[发行仓协作约定](AGENTS.md)。
 
+## Nightly 复建与拆仓核对
+
+[Linux 日构建](.github/workflows/nightly.yml)合入默认分支后，每天 UTC 18:27（北京时间次日 02:27）调度，也可在 Actions 中选择 `main` 手动运行。只接受发行仓主线。每天即使没有变化也复验。运行号和尝试次数共同标识一批，例如 `nightly-linux-123-2` 表示运行 123 的第二次尝试。日期不改变软件版本和组合修订。
+
+- [日构建配置](.github/nightly.toml)的 `watch` 只比较公开分支和[已审核来源锁](locks/linux-x86_64.toml)。`locked` 表示提交相同，`unselected` 表示分支头未选入，`unavailable` 表示查询失败。查询失败时仍尝试复建已锁组合。实际输入一律按完整提交检出并验签。
+- `pending` 记录已移交、尚未接入组合的独立仓与包名。当前按原锁复建，成功只证明锁定组合通过。更新锁时，先独立复核组合包、两个管理包及 `distribution-lock.json`，再同步配置里的四个摘要。已有包身份对应的字节发生变化时须先分配新修订。
+- [装配](.github/actions/packages/action.yml)和 [Linux 验收](.github/actions/linux/action.yml)与三平台工作流共用。日构建在同一台机器完成，跳过 Windows 输入和跨机传包。空根重放、冷安装、重装与重启通过后，[首聊验收](tests/verify_nightly_chat.py)另建临时实例，配置本机回环模型，经项目、Agent 和 Room 发消息，按投递编号核对回复并停机。无需模型密钥。
+- 冻结成功后在 Actions 摘要查看差异。附件只含 `nightly.json`，保留 14 天。它记录发行仓和上游提交、锁摘要、运行结果及已核验的包。成功时还记录安装器摘要。公开仓的运行日志和附件按公开内容处理，不上传安装器、包池、实例数据或模型配置。日构建不写软件源、不更新下载入口，也不能用于日期标签发布。
+
+在本地用下文构建的 Linux 候选核对独立仓交付。将 `DELIVERY` 指向含 `receipt.json` 和系统包的目录，`RECEIPT_SHA256` 使用独立验收方提供的回执摘要。命令只读，输出新旧修订、摘要、依赖和来源提交。需要另行通过完整装配和升级验收才能换件。
+
+```sh
+uv run --offline --no-project --python 3.15.2 python -B -m scripts.compare_delivery \
+  "$out" ghrah-agent "$DELIVERY" "$RECEIPT_SHA256"
+uv run --offline --no-project --python 3.15.2 python -I -B tests/verify_nightly_chat.py \
+  "$out/linux-x86_64/ghrah-desktop.run"
+```
+
 ## 按日期发布
 
 [构建工作流](.github/workflows/package-release.yml) 在 `main` 上从源码构建和验收。[发布工作流](.github/workflows/publish.yml) 只在新建日期标签时运行。标签必须指向已经通过构建的同一提交。两次工作流之间通过 GitHub Actions 中的 `release` 制品传递原始文件，保留 14 天。
