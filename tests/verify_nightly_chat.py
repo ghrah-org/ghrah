@@ -11,6 +11,10 @@ from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
+# 以 -I 执行时只显式加载同目录的验收工具。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verify_linux import desktop
+
 QUESTION = "九夏日构建首聊"
 REPLY = "已收到日构建消息"
 
@@ -166,18 +170,14 @@ def verify(root, home):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            status = json.loads(
-                run(root / "bin/python", "-I", "-B", root / "runtime.py", "open")
-            )
-            chat(
-                status["data"]["addresses"]["observer"],
-                f"http://127.0.0.1:{server.server_port}/v1",
-            )
+            with desktop(run, root, home / "data") as status:
+                chat(
+                    status["addresses"]["observer"],
+                    f"http://127.0.0.1:{server.server_port}/v1",
+                )
         finally:
             server.shutdown()
             thread.join()
-            if json.loads(run(launcher, "--stop"))["data"]["state"] != "stopped":
-                raise RuntimeError("桌面实例未停止")
 
 
 if __name__ == "__main__":

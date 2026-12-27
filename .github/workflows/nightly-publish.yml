@@ -1,11 +1,22 @@
 name: 发布九夏 Nightly
-run-name: Nightly 预发布 · ${{ github.event.workflow_run.run_number }} · ${{ github.event.workflow_run.run_attempt }}
+run-name: Nightly · ${{ inputs.mode }} · ${{ inputs.run_id }}.${{ inputs.attempt }}
 
 on:
-  workflow_run:
-    workflows: ['Nightly · Linux + Windows 独立仓构建']
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        type: string
+      attempt:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: choice
+        options: [draft, public]
 
 permissions: {}
 
@@ -17,10 +28,9 @@ jobs:
   publish:
     if: >-
       github.repository == 'ghrah-org/ghrah' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.conclusion == 'success' &&
-      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') &&
-      vars.GHRAH_NIGHTLY_PUBLISH_ENABLED == 'true'
+      github.ref == 'refs/heads/main' &&
+      ((inputs.mode == 'draft' && vars.GHRAH_NIGHTLY_DRAFT_ENABLED == 'true') ||
+       (inputs.mode == 'public' && vars.GHRAH_NIGHTLY_PUBLISH_ENABLED == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -31,20 +41,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: 校验同批原件、草稿及公开下载
+      - name: 等待上游成功并核验同批原件及下载
         env:
           GH_TOKEN: ${{ github.token }}
           GH_PROMPT_DISABLED: '1'
+          NIGHTLY_DRAFT_ENABLED: ${{ vars.GHRAH_NIGHTLY_DRAFT_ENABLED }}
           NIGHTLY_PUBLISH_ENABLED: ${{ vars.GHRAH_NIGHTLY_PUBLISH_ENABLED }}
         run: python3 -B -m scripts.nightly_publish
 
   cleanup:
     needs: publish
-    if: >-
-      always() && github.repository == 'ghrah-org/ghrah' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') &&
-      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -53,8 +59,8 @@ jobs:
       - name: 仅清理上游本次尝试的安装器交接件
         env:
           GH_TOKEN: ${{ github.token }}
-          UPSTREAM_ID: ${{ github.event.workflow_run.id }}
-          UPSTREAM_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          UPSTREAM_ID: ${{ inputs.run_id }}
+          UPSTREAM_ATTEMPT: ${{ inputs.attempt }}
         run: |
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY/actions"

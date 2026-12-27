@@ -1,9 +1,11 @@
 """只将同仓主线通过验收的一批原件发布到独立 Nightly 标签。"""
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from scripts import nightly_release as media
@@ -14,24 +16,39 @@ from scripts.nightly_release import REPO
 API = f"repos/{REPO}"
 
 
-def upstream(event):
-    run = event["workflow_run"]
+def authorize(mode):
+    require(
+        (mode == "draft" and os.getenv("NIGHTLY_DRAFT_ENABLED") == "true")
+        or (mode == "public" and os.getenv("NIGHTLY_PUBLISH_ENABLED") == "true"),
+        "本次分发模式未授权",
+    )
+
+
+def upstream(inputs):
+    run_id, attempt = inputs["run_id"], inputs["attempt"]
+    require(
+        re.fullmatch(r"[1-9][0-9]*", run_id)
+        and re.fullmatch(r"[1-9][0-9]*", attempt)
+        and media.SHA.fullmatch(inputs["commit"]),
+        "无效的上游标识",
+    )
     workflow = release.api(f"{API}/actions/workflows/nightly.yml")
-    media.check_run(run, workflow["id"])
-    require(
-        event["action"] == "completed" and event["repository"]["full_name"] == REPO,
-        "不是本仓完成事件",
-    )
-    current = release.api(f"{API}/actions/runs/{run['id']}")
-    media.check_run(current, workflow["id"])
-    require(
-        all(
-            current[k] == run[k]
-            for k in ("id", "run_number", "run_attempt", "head_sha", "event")
-        ),
-        "上游已重跑或事件不符",
-    )
-    return run
+    # 上游最后一步发起调度，此时 GitHub 可能尚未写入最终结论。
+    deadline = time.monotonic() + 120
+    while True:
+        run = release.api(f"{API}/actions/runs/{run_id}")
+        require(
+            str(run["id"]) == run_id
+            and str(run["run_attempt"]) == attempt
+            and run["head_sha"] == inputs["commit"]
+            and run["workflow_id"] == workflow["id"],
+            "上游已重跑或与交接批次不符",
+        )
+        if run["status"] == "completed":
+            media.check_run(run, workflow["id"])
+            return run
+        require(time.monotonic() < deadline, "等待上游完成超时")
+        time.sleep(3)
 
 
 def download(run, label, dest):
@@ -102,12 +119,27 @@ def verify_release(
         )
 
 
+def verify_download(tag, expected):
+    with tempfile.TemporaryDirectory() as temp:
+        subprocess.run(
+            ["gh", "release", "download", tag, "--repo", REPO, "--dir", temp],
+            check=True,
+        )
+        require(
+            {f.name: sha(f) for f in Path(temp).iterdir()} == expected,
+            "附件下载校验失败",
+        )
+
+
 def publish(tag, linux, folder, expected):
+    authorize(linux["publish_mode"])
     commit = linux["commit"]
     releases = list_releases()
     matches = [r for r in releases if r["tag_name"] == tag]
     require(len(matches) <= 1, "存在重名的 Nightly 版本")
     existing = matches[0] if matches else None
+    if linux["publish_mode"] == "draft":
+        require(not existing or existing["draft"], "草稿批次已有公开版本")
     previous = media.previous_release(releases, tag)
     title, body = media.notes(tag, linux, expected, previous)
     check_tag(tag, commit, published=bool(existing and not existing["draft"]))
@@ -155,6 +187,9 @@ def publish(tag, linux, folder, expected):
         draft = release.api(endpoint)
         check(draft, draft=True)
         if linux["publish_mode"] == "draft":
+            verify_download(tag, expected)
+            check(release.api(endpoint), draft=True)
+            check_tag(tag, commit, published=False)
             return draft
         require(linux["publish_mode"] == "public", "未授权公开")
         # 写入前再次检查旧批迟到、标签抢占和上游重跑。
@@ -167,6 +202,7 @@ def publish(tag, linux, folder, expected):
             and run["head_sha"] == commit,
             "发布前上游状态已变化",
         )
+        authorize("public")
         release.api(
             endpoint,
             "--method",
@@ -181,28 +217,22 @@ def publish(tag, linux, folder, expected):
     result = release.api(endpoint)
     check(result, draft=False)
     check_tag(tag, commit, published=True)
-    with tempfile.TemporaryDirectory() as temp:
-        subprocess.run(
-            ["gh", "release", "download", tag, "--repo", REPO, "--dir", temp],
-            check=True,
-        )
-        require(
-            {f.name: sha(f) for f in Path(temp).iterdir()} == expected,
-            "公开下载校验失败",
-        )
+    verify_download(tag, expected)
     return result
 
 
 def collect(run, root):
-    """交接件清理后重试时，只从已公开的同批附件回读，仍以两份原回执核验。"""
+    """交接件清理后重试时，可从同批完整附件回读，仍以两份原回执核验。"""
     tag, linux, digests = media.verify_receipts(run, root)
-    published = [
+    complete = [
         item
         for item in list_releases()
-        if item["tag_name"] == tag and not item["draft"]
+        if item["tag_name"] == tag
+        and item["draft"] == (linux["publish_mode"] == "draft")
+        and len(item["assets"]) == 2 * len(digests)
     ]
-    if published:
-        check_tag(tag, linux["commit"], published=True)
+    if complete:
+        check_tag(tag, linux["commit"], published=not complete[0]["draft"])
         dest = root / "published"
         dest.mkdir()
         subprocess.run(
@@ -212,7 +242,7 @@ def collect(run, root):
         for name in digests:
             require(
                 (dest / name).is_file() and not (dest / name).is_symlink(),
-                "缺少公开原件",
+                "缺少同批原件",
             )
             platform = root / ("windows" if name == media.WINDOWS else "linux")
             platform.mkdir(exist_ok=True)
@@ -224,21 +254,20 @@ def collect(run, root):
 
 def main():
     require(
-        os.environ["GITHUB_EVENT_NAME"] == "workflow_run"
+        os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
         and os.environ["GITHUB_REPOSITORY"] == REPO
-        and os.environ["GITHUB_REF"] == "refs/heads/main"
-        and os.environ["NIGHTLY_PUBLISH_ENABLED"] == "true",
+        and os.environ["GITHUB_REF"] == "refs/heads/main",
         "未授权的发布入口",
     )
-    run = upstream(read(Path(os.environ["GITHUB_EVENT_PATH"])))
+    inputs = read(Path(os.environ["GITHUB_EVENT_PATH"]))["inputs"]
+    authorize(inputs["mode"])
+    run = upstream(inputs)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         receipt(run, "linux", "nightly.json", root)
         batch = read(root / "nightly.json")
         media.check_receipt(run, batch)
-        if batch["publish_mode"] == "off":
-            print("原批次未请求公开分发")
-            return
+        require(batch["publish_mode"] == inputs["mode"], "分发模式与冻结回执不符")
         receipt(run, "windows", "windows.json", root)
         collect(run, root)
         out = root / "assets"

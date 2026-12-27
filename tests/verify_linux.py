@@ -2,11 +2,109 @@
 """从系统包的程序目录验证冷启动、重开与停机。"""
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
+
+
+def diagnostics(instance, status):
+    """只摘取已知状态、计划内服务及错误码。原始回执和日志可能含凭据。"""
+    state = status.get("state")
+    result = {
+        "state": state
+        if state in {"starting", "running", "failed", "stopped"}
+        else "unknown"
+    }
+    errors = [str(status.get("error", ""))]
+    if status.get("log"):
+        log = Path(status["log"])
+        if (
+            log.is_file()
+            and log.resolve().parent == instance.resolve() / "logs"
+            and log.suffix == ".log"
+        ):
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 65536))
+                for line in stream.read().decode(errors="replace").splitlines():
+                    if not line.startswith("{"):
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if record.get("event") != "failed":
+                        continue
+                    if record.get("phase") in {
+                        "startup",
+                        "launch",
+                        "handshake",
+                        "boot",
+                        "running",
+                        "shutdown",
+                    }:
+                        result["phase"] = record["phase"]
+                    if type(record.get("kernel_exit_code")) is int:
+                        result["kernel_exit_code"] = record["kernel_exit_code"]
+                    errors.append(str(record.get("error", "")))
+    text = " ".join(errors)
+    plan = instance / "current/runtime-plan.json"
+    if plan.is_file():
+        result["services"] = [
+            name
+            for name in json.loads(plan.read_bytes())["services"]
+            if re.fullmatch("[a-z][a-z0-9-]{0,63}", name)
+            and re.search(
+                r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text, re.ASCII
+            )
+        ]
+    result["codes"] = sorted(
+        set(
+            re.findall(
+                r"Errno [0-9]{1,5}\b|\b[A-Z][A-Z0-9_]{1,48}_(?:FAILED|ERROR|TIMEOUT|UNAVAILABLE|DENIED|NOT_FOUND)\b|TimeoutError|启动超时|连接已结束",
+                text,
+            )
+        )
+    )[:10]
+    return result
+
+
+def connect(run, root):
+    return json.loads(
+        run(root / "bin/python", "-I", "-B", root / "runtime.py", "open")
+    )["data"]
+
+
+@contextmanager
+def desktop(run, root, data):
+    launcher = root / "ghrah-desktop"
+
+    def stop():
+        if json.loads(run(launcher, "--stop"))["data"]["state"] != "stopped":
+            raise RuntimeError("桌面实例未停止")
+
+    try:
+        yield connect(run, root)
+    except BaseException as original:
+        try:
+            status = json.loads(run(launcher, "--status"))["data"]
+            instance = data / "ghrah-observer-desktop/state/instances/desktop"
+            original.add_note(
+                "桌面诊断 "
+                + json.dumps(diagnostics(instance, status), ensure_ascii=False)
+            )
+        except Exception as exc:
+            original.add_note(f"诊断失败 {type(exc).__name__}")
+        try:
+            stop()
+        except Exception as exc:
+            original.add_note(f"停机复核失败 {type(exc).__name__}")
+        raise
+    else:
+        stop()
 
 
 def verify(root, tmp_path):
@@ -28,31 +126,20 @@ def verify(root, tmp_path):
     assert json.loads(run(launcher, "--status"))["data"]["state"] == "stopped"
     assert not (data / "applications/org.ghrah.observer.desktop.desktop").exists()
 
-    def connect():
-        return json.loads(
-            run(root / "bin/python", "-I", "-B", root / "runtime.py", "open")
-        )["data"]
-
-    try:
-        first = connect()
+    with desktop(run, root, data) as first:
         assert first["state"] == "running"
         url = first["addresses"]["observer"] + "/desktop"
         with build_opener(ProxyHandler({})).open(url, timeout=5) as response:
             assert response.status == 200 and response.url == url
         run(root / "ghrah-desktop", "--install")
-        second = connect()
+        second = connect(run, root)
         assert first["pid"] == second["pid"]
         assert first["generation"] == second["generation"]
         assert current.lstat().st_ino == original.st_ino
         assert current.lstat().st_mtime_ns == original.st_mtime_ns
-    finally:
-        assert json.loads(run(launcher, "--stop"))["data"]["state"] == "stopped"
-    try:
-        restarted = connect()
+    with desktop(run, root, data) as restarted:
         assert restarted["generation"] == first["generation"]
         assert restarted["state"] == "running"
-    finally:
-        assert json.loads(run(launcher, "--stop"))["data"]["state"] == "stopped"
 
 
 if __name__ == "__main__":

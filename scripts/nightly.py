@@ -49,12 +49,21 @@ def selection():
 
 
 def publish_mode():
-    if (
-        os.environ["GITHUB_EVENT_NAME"] not in ("schedule", "workflow_dispatch")
-        or os.getenv("NIGHTLY_PUBLISH_ENABLED") != "true"
-    ):
+    event = os.environ["GITHUB_EVENT_NAME"]
+    if event == "schedule":
+        return "public" if os.getenv("NIGHTLY_PUBLISH_ENABLED") == "true" else "off"
+    if event != "workflow_dispatch":
         return "off"
-    return "draft" if os.getenv("NIGHTLY_DRAFT_ONLY") == "true" else "public"
+    draft = os.getenv("NIGHTLY_DRAFT_ONLY") == "true"
+    public = os.getenv("NIGHTLY_PUBLISH") == "true"
+    build.require(not (draft and public), "草稿与公开互斥")
+    if draft:
+        build.require(os.getenv("NIGHTLY_DRAFT_ENABLED") == "true", "草稿开关未启用")
+        return "draft"
+    if public:
+        build.require(os.getenv("NIGHTLY_PUBLISH_ENABLED") == "true", "公开开关未启用")
+        return "public"
+    return "off"
 
 
 def inputs():
@@ -101,7 +110,12 @@ def observe(repo, branch, local=None):
 def resolve(batch):
     original = batch["baseline_sources"]
     if batch["attempt"] != "1":
-        previous = build.read(Path(os.environ["NIGHTLY_RETRY"]))
+        snapshot = Path(os.getenv("NIGHTLY_RETRY", ""))
+        build.require(
+            snapshot.is_file() and not snapshot.is_symlink(),
+            "首次快照缺失，请发起新运行",
+        )
+        previous = build.read(snapshot)
         build.require(
             all(
                 previous[k] == batch[k]
@@ -117,7 +131,16 @@ def resolve(batch):
             )
             and previous["attempt"] == "1"
             and set(previous["sources"]) == set(original)
-            and all(SHA.fullmatch(v) for v in previous["sources"].values()),
+            and all(SHA.fullmatch(v) for v in previous["sources"].values())
+            and type(previous["serial"]) is int
+            and previous["serial"] > 31
+            and previous["linux_revision"] == previous["serial"]
+            and previous["date"]
+            == datetime.date.fromisoformat(previous["date"]).isoformat()
+            and {
+                name: obs.get("head") for name, obs in previous["observations"].items()
+            }
+            == previous["sources"],
             "无法重用首次运行的完整来源快照",
         )
         build.require(

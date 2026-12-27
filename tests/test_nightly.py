@@ -115,7 +115,8 @@ class NightlyTests(unittest.TestCase):
         first = dict(
             batch,
             sources=dict.fromkeys(batch["baseline_sources"], "b" * 40),
-            observations={},
+            observations={k: {"head": "b" * 40} for k in batch["baseline_sources"]},
+            linux_revision=30000000,
             date="2026-12-28",
             serial=30000000,
         )
@@ -129,6 +130,14 @@ class NightlyTests(unittest.TestCase):
             observe.assert_not_called()
             self.assertEqual(batch["sources"], first["sources"])
             self.assertEqual(batch["serial"], first["serial"])
+            self.assertEqual(batch["date"], first["date"])
+            self.report.unlink()
+            with self.assertRaisesRegex(ValueError, "新运行"):
+                nightly.resolve(batch)
+            observe.assert_not_called()
+            build.write(self.report, dict(first, serial=30000002))
+            with self.assertRaisesRegex(ValueError, "首次运行"):
+                nightly.resolve(batch)
             del first["sources"]["mei"]
             build.write(self.report, first)
             with self.assertRaisesRegex(ValueError, "首次运行"):

@@ -20,6 +20,12 @@ class NightlyReleaseTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.out = self.root / "assets"
+        self.inputs = {
+            "run_id": "99",
+            "attempt": "1",
+            "commit": "a" * 40,
+            "mode": "public",
+        }
         self.run = {
             "repository": {"full_name": media.REPO},
             "head_repository": {"full_name": media.REPO},
@@ -127,7 +133,11 @@ class NightlyReleaseTests(unittest.TestCase):
 
     def test_no_promotion_on_rerun(self):
         batch = dict(
-            self.linux, policy={}, locks={}, observations={}, publish_mode="off"
+            self.linux,
+            policy={},
+            locks={},
+            observations={k: {"head": v} for k, v in self.linux["sources"].items()},
+            publish_mode="off",
         )
         path = self.root / "first"
         build.write(path, batch)
@@ -146,18 +156,72 @@ class NightlyReleaseTests(unittest.TestCase):
 
     def test_switch_modes(self):
         with patch.dict(
-            os.environ,
-            GITHUB_EVENT_NAME="workflow_dispatch",
-            NIGHTLY_PUBLISH_ENABLED="",
-            NIGHTLY_DRAFT_ONLY="false",
+            os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}, clear=True
         ):
+            self.assertEqual(nightly.publish_mode(), "off")
+            os.environ["NIGHTLY_DRAFT_ENABLED"] = "true"
+            os.environ["NIGHTLY_DRAFT_ONLY"] = "true"
+            self.assertEqual(nightly.publish_mode(), "draft")
+            publish.authorize("draft")
+            with self.assertRaises(ValueError):
+                publish.authorize("public")
+            os.environ["GITHUB_EVENT_NAME"] = "schedule"
             self.assertEqual(nightly.publish_mode(), "off")
             os.environ["NIGHTLY_PUBLISH_ENABLED"] = "true"
             self.assertEqual(nightly.publish_mode(), "public")
-            os.environ["NIGHTLY_DRAFT_ONLY"] = "true"
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
             self.assertEqual(nightly.publish_mode(), "draft")
+            os.environ["NIGHTLY_PUBLISH"] = "true"
+            with self.assertRaisesRegex(ValueError, "互斥"):
+                nightly.publish_mode()
+            del os.environ["NIGHTLY_DRAFT_ENABLED"]
+            del os.environ["NIGHTLY_PUBLISH"]
+            with self.assertRaisesRegex(ValueError, "草稿开关"):
+                nightly.publish_mode()
+            with self.assertRaises(ValueError):
+                publish.authorize("draft")
+            del os.environ["NIGHTLY_DRAFT_ONLY"]
+            self.assertEqual(nightly.publish_mode(), "off")
+            os.environ["NIGHTLY_PUBLISH"] = "true"
+            self.assertEqual(nightly.publish_mode(), "public")
+            del os.environ["NIGHTLY_PUBLISH_ENABLED"]
+            with self.assertRaisesRegex(ValueError, "公开开关"):
+                nightly.publish_mode()
             os.environ["GITHUB_EVENT_NAME"] = "local"
             self.assertEqual(nightly.publish_mode(), "off")
+
+    def test_dispatch_requires_exact_completed_run(self):
+        with (
+            patch.object(
+                publish.release,
+                "api",
+                side_effect=[
+                    {"id": 15},
+                    dict(self.run, status="in_progress", conclusion=None),
+                    self.run,
+                ],
+            ),
+            patch.object(publish.time, "sleep") as wait,
+        ):
+            self.assertEqual(publish.upstream(self.inputs), self.run)
+            wait.assert_called_once()
+        for key, value in [("run_id", "../1"), ("attempt", "0"), ("commit", "b" * 40)]:
+            with (
+                patch.object(
+                    publish.release, "api", side_effect=[{"id": 15}, self.run]
+                ),
+                self.assertRaises(ValueError),
+            ):
+                publish.upstream(dict(self.inputs, **{key: value}))
+        with (
+            patch.object(
+                publish.release,
+                "api",
+                side_effect=[{"id": 15}, dict(self.run, conclusion="failure")],
+            ),
+            self.assertRaises(ValueError),
+        ):
+            publish.upstream(self.inputs)
 
     def test_linux_serial_advances_without_new_runtime(self):
         now = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
@@ -246,6 +310,11 @@ class NightlyReleaseTests(unittest.TestCase):
             media.previous_release([dict(prior, tag_name=tag)], self.tag)
 
     def remote(self):
+        self.enterContext(
+            patch.dict(
+                os.environ, NIGHTLY_PUBLISH_ENABLED="true", NIGHTLY_DRAFT_ENABLED="true"
+            )
+        )
         self.items = []
         self.uploads = []
         self.patches = 0
@@ -338,6 +407,10 @@ class NightlyReleaseTests(unittest.TestCase):
         tag, linux, expected = media.prepare(self.run, self.root, self.out)
         self.remote()
         self.assertTrue(publish.publish(tag, linux, self.out, expected)["draft"])
+        remote = self.files / media.WINDOWS
+        remote.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "下载校验"):
+            publish.publish(tag, linux, self.out, expected)
         self.items[0]["assets"][0]["digest"] = "sha256:" + "0" * 64
         with self.assertRaises(ValueError):
             publish.publish(tag, linux, self.out, expected)
@@ -345,14 +418,7 @@ class NightlyReleaseTests(unittest.TestCase):
 
     def test_full_event_and_recheck_after_media_cleanup(self):
         event = self.root / "event.json"
-        build.write(
-            event,
-            {
-                "workflow_run": self.run,
-                "action": "completed",
-                "repository": {"full_name": media.REPO},
-            },
-        )
+        build.write(event, {"inputs": self.inputs})
         summary = self.root / "summary.md"
         self.remote()
         original = subprocess.run
@@ -395,13 +461,18 @@ class NightlyReleaseTests(unittest.TestCase):
         publish.release.api.side_effect = api
         with patch.dict(
             os.environ,
-            GITHUB_EVENT_NAME="workflow_run",
+            GITHUB_EVENT_NAME="workflow_dispatch",
             GITHUB_REPOSITORY=media.REPO,
             GITHUB_REF="refs/heads/main",
             NIGHTLY_PUBLISH_ENABLED="true",
             GITHUB_EVENT_PATH=str(event),
             GITHUB_STEP_SUMMARY=str(summary),
         ):
+            build.write(event, {"inputs": dict(self.inputs, mode="draft")})
+            with self.assertRaisesRegex(ValueError, "冻结回执"):
+                publish.main()
+            self.assertEqual(self.items, [])
+            build.write(event, {"inputs": self.inputs})
             publish.main()
             publish.main()
         self.assertEqual(downloads.count("nightly-media-windows-99-1"), 1)
@@ -418,13 +489,7 @@ class NightlyReleaseTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(ValueError, "重跑"),
         ):
-            publish.upstream(
-                {
-                    "action": "completed",
-                    "workflow_run": self.run,
-                    "repository": {"full_name": media.REPO},
-                }
-            )
+            publish.upstream(self.inputs)
         self.linux["publish_mode"] = self.win["publish_mode"] = "off"
         self.save()
         with self.assertRaisesRegex(ValueError, "未授权"):

@@ -15,7 +15,12 @@ nightly_step() {
     "$py" -B -m scripts.nightly "$1"
     echo '::endgroup::'
 }
-nightly_step freeze
+case "${1:-all}" in
+    freeze) nightly_step freeze; exit 0 ;;
+    build) ;;
+    all) nightly_step freeze ;;
+    *) exit 2 ;;
+esac
 NIGHTLY_SNAPSHOT_SHA256=$(sha256sum .build/nightly/snapshot.json | cut -d" " -f1)
 export NIGHTLY_SNAPSHOT_SHA256
 record_result() {
