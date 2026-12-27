@@ -10,6 +10,7 @@ export PATH="$(dirname "$py"):$PATH"
 export PYTHONNOUSERSITE=1 UV_PYTHON_DOWNLOADS=never
 unset PYTHONPATH VIRTUAL_ENV
 nightly_step() {
+    if [[ "$1" != finish ]]; then export NIGHTLY_STEP="$1"; fi
     echo "::group::Nightly · $1"
     "$py" -B -m scripts.nightly "$1"
     echo '::endgroup::'
@@ -23,6 +24,7 @@ record_result() {
     exit "$exit_code"
 }
 trap record_result EXIT
+export NIGHTLY_STEP=tests
 "$py" -B -m unittest discover -s tests
 nightly_step sources
 nightly_step packages

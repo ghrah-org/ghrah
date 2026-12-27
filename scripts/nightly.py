@@ -1,4 +1,4 @@
-"""记录只读的 Linux 日构建，单独比较上游变化和待接入的独立交付。"""
+"""冻结独立仓输入，核对 Linux 组合和验收结果。"""
 
 import argparse
 import datetime
@@ -184,6 +184,8 @@ def finish(batch, result):
         )
         batch["host_sha256"] = build.sha(bundle / "portable/host.json")
         batch["installer_sha256"] = digest
+    if result != "success":
+        batch["failed_step"] = os.environ.get("NIGHTLY_STEP", "unknown")
     batch["result"] = result
     batch["finished_at"] = datetime.datetime.now(datetime.UTC).isoformat()
     build.write(REPORT, batch)
@@ -196,6 +198,8 @@ def finish(batch, result):
             f"\n{batch['version']} 修订 {batch['revision']}，只做集成验证。\n",
             file=summary,
         )
+        if result != "success":
+            print(f"未通过的步骤 · {batch['failed_step']}\n", file=summary)
         for repo, info in batch["observations"].items():
             print(
                 f"- {repo} · {info['state']} · 锁定 `{batch['sources'].get(repo, '—')}`"

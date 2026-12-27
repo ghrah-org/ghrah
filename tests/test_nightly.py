@@ -75,10 +75,12 @@ class NightlyTests(unittest.TestCase):
         self.assertEqual(build.read(self.report), batch)
 
     def test_failed_build_never_releases_an_installer(self):
-        nightly.finish(dict(nightly.inputs(), observations={}), "failure")
+        with patch.dict(os.environ, NIGHTLY_STEP="linux"):
+            nightly.finish(dict(nightly.inputs(), observations={}), "failure")
         record = build.read(self.report)
         self.assertEqual(record["result"], "failure")
         self.assertNotIn("installer_sha256", record)
+        self.assertEqual(record["failed_step"], "linux")
 
     def test_final_check_detects_replacement(self):
         batch = dict(nightly.inputs(), verified={"candidate_sha256": "a" * 64})

@@ -4,21 +4,34 @@
 
 ## Nightly 复建与拆仓核对
 
-[Linux 日构建](.github/workflows/nightly.yml)合入默认分支后，每天 UTC 18:27（北京时间次日 02:27）调度，也可在 Actions 中选择 `main` 手动运行。只接受发行仓主线。每天即使没有变化也复验。运行号和尝试次数共同标识一批，例如 `nightly-linux-123-2` 表示运行 123 的第二次尝试。日期不改变软件版本和组合修订。
+[Linux Nightly](.github/workflows/nightly.yml) 从八个独立 Git 仓的固定提交构建主版。当前组合为 `0.3.0-alpha.1` 修订 31。发行仓持有[来源与配方映射](.github/nightly.toml)、[组合声明](locks/nightly/packages.toml)、[成员锁](locks/nightly/distribution-lock.json)、[运行依赖](locks/nightly/runtime-requirements.txt)和 [48 个 Linux wheel 的摘要](locks/linux-x86_64.sha256)。升级或重跑不得用本次输出自动更新这些基准。
 
-- [日构建配置](.github/nightly.toml)的 `watch` 只比较公开分支和[已审核来源锁](locks/linux-x86_64.toml)。`locked` 表示提交相同，`unselected` 表示分支头未选入，`unavailable` 表示查询失败。查询失败时仍尝试复建已锁组合。实际输入一律按完整提交检出并验签。
-- `pending` 记录已移交、尚未接入组合的独立仓与包名。当前按原锁复建，成功只证明锁定组合通过。更新锁时，先独立复核组合包、两个管理包及 `distribution-lock.json`，再同步配置里的四个摘要。已有包身份对应的字节发生变化时须先分配新修订。
-- [装配](.github/actions/packages/action.yml)和 [Linux 验收](.github/actions/linux/action.yml)与三平台工作流共用。日构建在同一台机器完成，跳过 Windows 输入和跨机传包。空根重放、冷安装、重装与重启通过后，[首聊验收](tests/verify_nightly_chat.py)另建临时实例，配置本机回环模型，经项目、Agent 和 Room 发消息，按投递编号核对回复并停机。无需模型密钥。
-- 冻结成功后在 Actions 摘要查看差异。附件只含 `nightly.json`，保留 14 天。它记录发行仓和上游提交、锁摘要、运行结果及已核验的包。成功时还记录安装器摘要。公开仓的运行日志和附件按公开内容处理，不上传安装器、包池、实例数据或模型配置。日构建不写软件源、不更新下载入口，也不能用于日期标签发布。
+| 来源 | 本次交付 |
+| --- | --- |
+| mei、ghrah-toolchain | 用 uv 从源码制作两个引导 wheel，核对工具链依赖锁和管理器契约，用同批 wheel 制作两个管理包 |
+| ghrah-kernel、ghrah-service-manager | Python 内核、服务管理器 |
+| ghrah-core、ghrah-agent、ghrah-agentconf-client | 各提供一个服务包和一个界面包 |
+| ghrah-observer | Observer 后端、Web 壳、Tauri 宿主源码，以及装配、导出和安装验收入口 |
 
-在本地用下文构建的 Linux 候选核对独立仓交付。将 `DELIVERY` 指向含 `receipt.json` 和系统包的目录，`RECEIPT_SHA256` 使用独立验收方提供的回执摘要。命令只读，输出新旧修订、摘要、依赖和来源提交。需要另行通过完整装配和升级验收才能换件。
+### 本地演练
+
+在已签名提交的发行仓根目录执行。使用支持 `git clone --revision` 的 Git、GnuPG、uv、独立 CPython 3.15.2、Node 26、pnpm 12、Bubblewrap、Rust、C 编译器、pkg-config、GTK 3、WebKitGTK 4.1 和 libsoup 3。预热各仓构建约束、工具链依赖、pytest 9.2.0、四个 Web 目录的 pnpm 缓存和 Observer 的 Cargo 缓存。非系统安装的开发库需设置 `PKG_CONFIG_PATH`、`LIBRARY_PATH`、`LD_LIBRARY_PATH` 和 `CARGO_HOME`。
 
 ```sh
-uv run --offline --no-project --python 3.15.2 python -B -m scripts.compare_delivery \
-  "$out" ghrah-agent "$DELIVERY" "$RECEIPT_SHA256"
-uv run --offline --no-project --python 3.15.2 python -I -B tests/verify_nightly_chat.py \
-  "$out/linux-x86_64/ghrah-desktop.run"
+bash scripts/simulate-nightly.sh "$REPOS" "$WHEELS" "$OUT"
 ```
+
+- `REPOS` 下按来源锁中的八个仓库名放置本地 Git 仓库或指向它们的链接。命令只从本地读取 Git 对象，不包含任何未提交的改动。无需原源码仓、旧整包、已组装的组件包或远端凭证。
+- `WHEELS` 是通过上述摘要核对的第三方 wheel 目录。`OUT` 必须尚不存在。演练从发行仓当前 HEAD 另建干净检出，每次使用新目录。运行期间须能使用本机回环和桌面端口 4112。具备 Linux 用户命名空间时可在仅启用回环的网络环境中执行。
+- 本地和托管均调用[同一作业脚本](.github/actions/nightly/run.sh)。本地使用已有工具和缓存，跳过托管机器的安装、联网预热和附件上传。检查 `$OUT/run.log`、`$OUT/summary.md` 和 `$OUT/checkout/.build/nightly/nightly.json`。同目录的 `candidate/` 保留原始制包回执、索引、运行计划和 Linux 安装器，仅供受控验收。
+
+[构建脚本](scripts/split_build.py)逐仓验签，对十个成员逐个调用所属仓的 mei 配方，检查制包回执中的源码和配方提交，再与成员锁逐包核对。只要有一个提供方缺失、重复、同号异包或依赖无法共同安装，就停止本批。通过后从空根重放索引，编译宿主，在本批工作目录下分配临时空间，验证冷安装、启动、重复安装、重启、桌面更新中断恢复以及[回环模型首聊](tests/verify_nightly_chat.py)。不使用真实模型密钥。
+
+### 启用托管调度前
+
+默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 18:27（北京时间次日 02:27）的调度。运行号和尝试次数共同标识一批。仅上传 `nightly.json`，保留 14 天。不上传安装器或中间包，不更新软件源和下载入口。
+
+分支观察结果 `locked` 表示与锁定提交相同，`unselected` 表示分支头未选入，`unavailable` 表示查询失败。三种情况都只构建锁定提交。接收新版时同时复核各仓提交、受影响的包修订及摘要、组合修订和依赖锁。日期标签发布仍使用原三平台构建流程。历史修订 9 可继续用 `python -m scripts.compare_delivery "$out" ghrah-agent "$DELIVERY" "$RECEIPT_SHA256"` 核对独立交付。
 
 ## 按日期发布
 

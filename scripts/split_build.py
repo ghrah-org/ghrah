@@ -5,6 +5,7 @@ import os
 import platform
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from scripts import build
@@ -301,12 +302,19 @@ def linux(work, config):
     build.export_desktop(
         work, repo, Path(sys.executable), config["sources"][repo.name], None
     )
+    # 桌面冷安装和首聊分别解包，避免占满共享的系统临时目录。
+    with tempfile.TemporaryDirectory(dir=work, prefix="test-") as temp:
+        verify_installation(repo, out, dict(os.environ, TMPDIR=temp))
+
+
+def verify_installation(repo, out, env):
     run(
         out / TARGET / "portable/bin/python",
         "-I",
         "-B",
         ROOT / "tests/verify_candidate.py",
         out,
+        env=env,
     )
     installer = out / TARGET / "ghrah-desktop.run"
     run(
@@ -322,14 +330,22 @@ def linux(work, config):
         "-m",
         "pytest",
         "--noconftest",
-        "-o",
-        "addopts=",
+        "-c",
+        os.devnull,
         "-q",
         str(repo / "ghrah-observer-tauri/tests/test_installer.py")
         + "::test_cold_install_and_reopen",
-        env=dict(os.environ, GHRAH_DESKTOP_INSTALLER=str(installer)),
+        repo / "ghrah-observer-tauri/tests/test_desktop_update.py",
+        env=dict(env, GHRAH_DESKTOP_INSTALLER=str(installer)),
     )
-    run(sys.executable, "-I", "-B", ROOT / "tests/verify_nightly_chat.py", installer)
+    run(
+        sys.executable,
+        "-I",
+        "-B",
+        ROOT / "tests/verify_nightly_chat.py",
+        installer,
+        env=env,
+    )
 
 
 def warm(work):
