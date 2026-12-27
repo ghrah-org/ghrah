@@ -48,7 +48,6 @@ class NightlyTests(unittest.TestCase):
         ):
             batch = nightly.inputs()
             original = batch["sources"].copy()
-            batch["policy"]["watch"] = {"mei": "main"}
             with patch.object(nightly, "inputs", return_value=batch):
                 nightly.freeze()
         record = build.read(self.report)
@@ -107,7 +106,7 @@ class NightlyTests(unittest.TestCase):
         build.write(release / "runtime-plan.json", {"assembly": {"profile": profile}})
         build.write(release / "distribution-lock.json", {})
         (self.root / "locks").mkdir()
-        for lock in (build.LOCK, build.WHEELS):
+        for lock in nightly.split_build.LOCKS:
             (self.root / "locks" / lock.name).write_bytes(lock.read_bytes())
         with self.assertRaisesRegex(ValueError, "组合锁"):
             nightly.check(batch, self.root)
@@ -150,3 +149,73 @@ class NightlyTests(unittest.TestCase):
         receipt.write_text("{}")
         with self.assertRaisesRegex(ValueError, "回执摘要"):
             compare()
+
+
+class SplitTests(unittest.TestCase):
+    def test_all_ten_members_and_host_have_independent_sources(self):
+        config = nightly.selection()["policy"]
+        self.assertEqual(
+            set(config["sources"]),
+            {
+                "ghrah-kernel",
+                "ghrah-service-manager",
+                "ghrah-core",
+                "ghrah-observer",
+                "ghrah-agent",
+                "ghrah-agentconf-client",
+                "mei",
+                "ghrah-toolchain",
+            },
+        )
+        self.assertEqual(sum(map(len, config["recipes"].values())), 10)
+        self.assertIn("ghrah-observer-backend", config["recipes"]["ghrah-observer"])
+        for filename in (
+            ".github/workflows/nightly.yml",
+            ".github/actions/nightly/run.sh",
+            "scripts/nightly.py",
+            "scripts/split_build.py",
+            "scripts/simulate-nightly.sh",
+        ):
+            code = (build.ROOT / filename).read_text()
+            self.assertNotIn("ghrah-monorepo", code)
+            self.assertNotIn("scripts/ci.py", code)
+            self.assertNotIn("uses: ./.github/actions/packages", code)
+
+    def test_local_checkout_uses_only_locked_repositories(self):
+        config = nightly.selection()["policy"]
+        with patch.object(build, "checkout") as checkout:
+            nightly.split_build.sources(Path("/out"), config, "/repos")
+        self.assertEqual(
+            [call.args for call in checkout.call_args_list],
+            [
+                (Path("/repos") / name, Path("/out") / name, sha)
+                for name, sha in config["sources"].items()
+            ],
+        )
+
+    def test_refuse_duplicate_owner_missing_repo_and_external_recipe(self):
+        config = nightly.selection()["policy"]
+        config["recipes"]["ghrah-agent"]["ghrah-core"] = "."
+        with self.assertRaisesRegex(ValueError, "成员重复"):
+            nightly.split_build.validate(config)
+        del config["recipes"]["ghrah-agent"]["ghrah-core"]
+        config["recipes"]["ghrah-agent"]["ghrah-subject"] = "../old"
+        with self.assertRaisesRegex(ValueError, "配方路径"):
+            nightly.split_build.validate(config)
+        del config["sources"]["ghrah-kernel"]
+        with self.assertRaisesRegex(ValueError, "配方归属"):
+            nightly.split_build.validate(config)
+
+    def test_refuse_other_recipe_commit_and_unreviewed_archive(self):
+        record = {
+            "source_mode": "commit",
+            "target": build.TARGET,
+            "sources": {"main": {"commit": "a" * 40}, "recipe": {"commit": "b" * 40}},
+            "archives": {"ghrah-core": {"sha256": "0" * 64}},
+        }
+        verify = nightly.split_build.verify_record
+        with self.assertRaisesRegex(ValueError, "来源"):
+            verify(record, "ghrah-core", "a" * 40, "0" * 64)
+        record["sources"]["recipe"]["commit"] = "a" * 40
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            verify(record, "ghrah-core", "a" * 40, "1" * 64)

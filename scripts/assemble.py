@@ -6,42 +6,10 @@ import sys
 import tomllib
 from pathlib import Path
 
-import tomlkit
-from mei.application.packaging import stage_static
-from mei.archive_writer import write_batch
 from mei.index import build_index
-from mei.recipe import load_recipe
 
-
-def revised_packages(work, definitions, inputs, revisions, target):
-    """为本地构建的不同字节分配独立修订，不改上游配方或已生成的归档。"""
-    base = work / "local/ghrah"
-    base.mkdir(parents=True)
-    packages, stage = {}, []
-    for name, revision in revisions.items():
-        spec = definitions[name]
-        if revision <= spec["revision"]:
-            raise ValueError(f"本地修订必须递增 {name}")
-        spec["revision"] = revision
-        for dep in spec.get("requires", []):
-            if dep["id"] in revisions and "revision" in dep:
-                dep["revision"] = revisions[dep["id"]]
-        packages[name] = spec
-        for path, src in inputs[name]:
-            dest = base / name / path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dest)
-            stage.append({"from": f"recipe/{name}/{path}", "to": path})
-    recipe = {
-        "kind": "packaging",
-        "schema": 3,
-        "targets": [target],
-        "packages": packages,
-        "stage": stage,
-    }
-    (base / "recipe.toml").write_text(tomlkit.dumps(recipe))
-    stage_static(load_recipe(base.parent), work / "stage")
-    return write_batch(work / "stage/packages", work / "revised")["archives"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_tools import revised_packages
 
 
 def main(work, lock):

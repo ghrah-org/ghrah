@@ -1,0 +1,22 @@
+# 已验收的 Linux 组合与管理包。更新组合时单独审核，禁止在 CI 内重写。
+members_sha256 = "d9ed00cd57ea2dc2fffa2d4dead872720860e4c9cc6ef17205a0879508329081"
+
+[archives]
+ghrah = "600c96b17fb3593f18b11449fa45790b3363a40a719c411984fe353d381c9ef5"
+ghrah-toolchain = "927ed6538f36eda2d362da07d22354fbd7384f86e387d624ecabd1b00e28c23b"
+mei = "cdd7dc27a3bb3cb5e8b3913abdd5b459746799b1c89afe1eae7e89fc1b613418"
+
+# 仅比较分支头，不从分支头执行代码。
+[watch]
+ghrah-monorepo = "feat/v0.3.0"
+ghrah-toolchain = "main"
+mei = "main"
+
+# 已移交维护权、尚未进入当前来源锁的主版成员。
+[pending]
+ghrah-kernel = ["ghrah-kernel"]
+ghrah-service-manager = ["ghrah-service-manager"]
+ghrah-core = ["ghrah-core", "core-ability-web"]
+ghrah-observer = ["ghrah-observer", "ghrah-observer-backend"]
+ghrah-agent = ["ghrah-subject", "subject-project-web"]
+ghrah-agentconf-client = ["ghrah-agentconf-client", "agentconf-settings-web"]

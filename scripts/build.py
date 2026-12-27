@@ -298,14 +298,17 @@ def assemble(work, product, config, python, names, archives, wheels):
 
 
 def desktop(work, product, python, config, arch_usr):
+    export_desktop(work, product, python, config["sources"]["ghrah-monorepo"], arch_usr)
+
+
+def export_desktop(work, product, python, source_commit, arch_usr):
     out = work / "candidate"
     export = [python, "-I", product / "scripts/export_desktop.py"]
     host = work / "host"
     run(*export, "host", "--target", "tauri", "--out", host)
     record = read(host / "host.json")
     require(
-        not record["dirty"]
-        and record["source_commit"] == config["sources"]["ghrah-monorepo"],
+        not record["dirty"] and record["source_commit"] == source_commit,
         "宿主来源不匹配",
     )
     args = ["--arch-usr", arch_usr.resolve(strict=True)] if arch_usr else []

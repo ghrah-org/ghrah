@@ -1,4 +1,4 @@
-name: Nightly · Linux 组合复建
+name: Nightly · Linux 独立仓构建
 run-name: Nightly · Linux · ${{ github.run_id }}.${{ github.run_attempt }}
 
 on:
@@ -15,41 +15,36 @@ concurrency:
 
 jobs:
   linux:
-    if: github.repository == 'ghrah-org/ghrah' && github.ref == 'refs/heads/main'
+    if: vars.GHRAH_NIGHTLY_ENABLED == 'true' && github.repository == 'ghrah-org/ghrah' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       UV_VERSION: '0.13.13'
       RUSTUP_TOOLCHAIN: '1.99.1'
       CARGO_BUILD_JOBS: '4'
-      BASE: .build/ci-run
-      GHRAH_CI_LINUX_ONLY: 'true'
+      PNPM_HOME: ${{ github.workspace }}/.build/pnpm-home
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: 冻结本次输入并比较上游分支
-        id: freeze
-        run: python3 -B -m scripts.nightly freeze
-      - name: 发行仓回归
-        run: python3 -B -m unittest discover -s tests
-      - uses: ./.github/actions/packages
-      - name: 核对组合包、管理包和成员
-        run: python3 -B -m scripts.nightly check
-      - uses: ./.github/actions/linux
-      - name: 用临时实例和回环模型验证首聊
-        run: python3 -I -B tests/verify_nightly_chat.py "$BASE/candidate/linux-x86_64/ghrah-desktop.run"
-      - name: 记录本次结果
-        if: always() && steps.freeze.outcome == 'success'
-        env:
-          RESULT: ${{ job.status }}
-        run: python3 -B -m scripts.nightly finish
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - uses: ./.github/actions/build-tools
+      - name: 准备 Linux 宿主工具和 Python
+        run: |
+          uv python install 3.15.2
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: 验签八仓、独立制包、组合重放、安装和首聊
+        run: bash .github/actions/nightly/run.sh
       - name: 仅保留输入和验收回执
-        if: always() && steps.freeze.outcome == 'success'
+        if: always() && hashFiles('.build/nightly/nightly.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: nightly-linux-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .build/ci-run/nightly.json
+          path: .build/nightly/nightly.json
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

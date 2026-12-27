@@ -1,0 +1,433 @@
+"""在同一批次内从独立签名提交构建 Linux 主版，禁止读取未选中的工作树。"""
+
+import json
+import os
+import platform
+import shutil
+import sys
+from pathlib import Path
+
+from scripts import build
+from scripts.build import ROOT, TARGET, read, require, run, sha, write
+
+LOCK = ROOT / ".github/nightly.toml"
+LAYOUT = ROOT / "locks/nightly/packages.toml"
+MEMBERS = LAYOUT.with_name("distribution-lock.json")
+REQUIREMENTS = LAYOUT.with_name("runtime-requirements.txt")
+LOCKS = (LOCK, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS)
+ADMIN = {"mei", "ghrah-toolchain"}
+
+
+def validate(config):
+    """每个成员必须恰有一份独立仓配方，并在组合锁中有对应的归档。"""
+    recipes = config["recipes"]
+    require(
+        recipes.keys() | ADMIN == config["sources"].keys()
+        and not ADMIN.intersection(recipes)
+        and "ghrah-observer" in recipes,
+        "源码仓与配方归属不符",
+    )
+    members = build.declaration(LAYOUT, config)
+    owners = [name for packages in recipes.values() for name in packages]
+    pins = read(MEMBERS)["members"]
+    require(
+        sha(MEMBERS) == config["members_sha256"]
+        and len(owners) == len(members) == len(pins)
+        and set(owners) == members == {p["id"] for p in pins}
+        and all(p["target"] == TARGET for p in pins),
+        "成员重复、缺件或组合锁不符",
+    )
+    for packages in recipes.values():
+        for path in packages.values():
+            require(
+                path and not Path(path).is_absolute() and ".." not in Path(path).parts,
+                "配方路径须在独立仓内",
+            )
+
+
+def sources(work, config, local):
+    for name, commit in config["sources"].items():
+        dest = work / name
+        if local:
+            build.checkout(Path(local) / name, dest, commit)
+        else:
+            run("git", "init", "-q", dest)
+            run(
+                "git",
+                "fetch",
+                "--depth=1",
+                "--no-tags",
+                f"https://github.com/ghrah-org/{name}.git",
+                commit,
+                cwd=dest,
+            )
+            run("git", "checkout", "--detach", commit, cwd=dest)
+            run("git", "verify-commit", commit, cwd=dest)
+            clean(dest, commit)
+
+
+def clean(repo, commit):
+    require(
+        build.output("git", "rev-parse", "HEAD", cwd=repo) == commit
+        and not build.output("git", "status", "--porcelain", cwd=repo),
+        f"源码检出或工作树不符 {repo.name}",
+    )
+
+
+def bootstrap(work, config, tools):
+    """先由 uv 制作 mei 与工具链，再使用这两个 wheel 离线装配。"""
+    chain = work / "ghrah-toolchain"
+    tools.mkdir()
+    python = work / "env/bin/python"
+    run("uv", "venv", "--python", sys.executable, python.parent.parent)
+
+    def wheel(name, pin):
+        repo = work / name
+        run(
+            "uv",
+            "build",
+            "--no-sources",
+            "--python",
+            sys.executable,
+            "--wheel",
+            "--out-dir",
+            tools,
+            "--build-constraints",
+            repo / "uv-build-constraints.txt",
+            ".",
+            cwd=repo,
+        )
+        (file,) = tools.glob(name.replace("-", "_") + "-*.whl")
+        require(sha(file) == config["tools"][pin], f"工具归档不符 {name}")
+        return {
+            "commit": config["sources"][name],
+            "wheel": file.name,
+            "wheel_sha256": sha(file),
+        }
+
+    mei = wheel("mei", "mei_sha256")
+    (chain / "wheelhouse").mkdir(exist_ok=True)
+    shutil.copyfile(tools / mei["wheel"], chain / "wheelhouse" / mei["wheel"])
+    requirements = tools / "requirements.txt"
+    run(
+        "uv",
+        "export",
+        "--locked",
+        "--no-header",
+        "--quiet",
+        "--python",
+        sys.executable,
+        "--no-dev",
+        "--no-emit-project",
+        "--no-emit-package",
+        "mei",
+        "-o",
+        requirements,
+        cwd=chain,
+    )
+    tool = wheel("ghrah-toolchain", "toolchain_sha256")
+    write(
+        tools / "toolchain.json",
+        dict(
+            tool,
+            mei=mei,
+            lock_sha256=sha(chain / "uv.lock"),
+            requirements_sha256=sha(requirements),
+            uv=build.output("uv", "--version"),
+            python=platform.python_version(),
+        ),
+    )
+    run(
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        python,
+        "--require-hashes",
+        "-r",
+        requirements,
+    )
+    run(
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        python,
+        "--no-deps",
+        *sorted(tools.glob("*.whl")),
+    )
+    run("uv", "pip", "check", "--python", python)
+    manager = work / "ghrah-service-manager"
+    run(
+        python,
+        "-B",
+        manager / "tools/export_service_contract.py",
+        "--mei",
+        work / "mei",
+        "--toolchain",
+        chain,
+        env=dict(os.environ, PYTHONPATH=str(manager / "src")),
+    )
+    return python
+
+
+def verify_record(record, name, commit, expected):
+    require(
+        record["source_mode"] == "commit"
+        and record["target"] == TARGET
+        and set(record["sources"]) == {"main", "recipe"}
+        and all(item["commit"] == commit for item in record["sources"].values())
+        and set(record["archives"]) == {name},
+        f"配方来源或提供方不符 {name}",
+    )
+    entry = record["archives"][name]
+    require(entry["sha256"] == expected, f"独立包与已验收摘要不符 {name}")
+    return entry
+
+
+def verify_part(dest, name, commit, expected):
+    entry = verify_record(read(dest / "build.json"), name, commit, expected)
+    file = dest / "archives" / entry["file"]
+    require(
+        file.name == entry["file"]
+        and not file.is_symlink()
+        and file.stat().st_size == entry["size"]
+        and sha(file) == entry["sha256"] == expected,
+        f"独立包与已验收摘要不符 {name}",
+    )
+
+
+def packages(work, config, wheels):
+    require(
+        platform.python_version() == config["python"]
+        and f"{sys.platform}-{platform.machine()}" == TARGET,
+        "需要锁定的 Linux Python",
+    )
+    os.environ.update(
+        UV_OFFLINE="1",
+        UV_PYTHON_DOWNLOADS="never",
+        UV_PYTHON=config["python"],
+        SOURCE_DATE_EPOCH="315532800",
+        MEI_HOME=str(work / "mei-home"),
+    )
+    out = work / "candidate"
+    out.mkdir()
+    build.copy_wheels(wheels, out / "wheels")
+    python = bootstrap(work, config, out / "tools")
+    receipts = out / "receipts"
+    receipts.mkdir()
+    pins = {p["id"]: p["sha256"] for p in read(MEMBERS)["members"]}
+    wheels = []
+    for repo, recipes in config["recipes"].items():
+        for name, recipe in recipes.items():
+            dest = work / "parts" / name
+            path = (work / repo / recipe).resolve(strict=True)
+            require(path.is_relative_to(work / repo), "配方越出仓库")
+            run(
+                python,
+                "-I",
+                "-B",
+                "-m",
+                "mei",
+                "recipe",
+                "build",
+                path,
+                "--out",
+                dest,
+                cwd=work,
+            )
+            verify_part(dest, name, config["sources"][repo], pins[name])
+            shutil.copyfile(dest / "build.json", receipts / f"{name}.json")
+            wheels.extend((dest / "packages" / name / "data").rglob("*.whl"))
+    for repo, commit in config["sources"].items():
+        clean(work / repo, commit)
+    selection = work / "selection"
+    selection.mkdir()
+    shutil.copyfile(LAYOUT, selection / LAYOUT.name)
+    write(selection / "origin.json", {"target": TARGET, "sources": config["sources"]})
+    run(python, "-I", "-B", ROOT / "scripts/package_tools.py", work, LOCK)
+    build.check_index(selection / "index", set(pins))
+    build.lock_dependencies(work, sorted(wheels), out / "wheels")
+    require(
+        sha(selection / REQUIREMENTS.name) == sha(REQUIREMENTS), "运行依赖解算与锁不符"
+    )
+    run(
+        python,
+        "-I",
+        "-B",
+        work / "ghrah-observer/ghrah-observer-tauri/packaging/prepare_release.py",
+        "assemble",
+        "--source",
+        selection,
+        "--out",
+        out / "runtime",
+        "--revision",
+        str(config["revision"]),
+    )
+    (out / "locks").mkdir()
+    for lock in LOCKS:
+        shutil.copyfile(lock, out / "locks" / lock.name)
+    write(
+        out / "candidate.json",
+        {
+            "kind": "ghrah-split-build",
+            "schema": 1,
+            "profile": read(out / "runtime/release/runtime-plan.json")["assembly"][
+                "profile"
+            ],
+            "distribution": {
+                "commit": build.output("git", "rev-parse", "HEAD"),
+                "dirty": bool(build.output("git", "status", "--porcelain")),
+            },
+            "sources": config["sources"],
+            "versions": {
+                t: build.output(t, "--version")
+                for t in ("uv", "node", "pnpm", "rustc", "cargo")
+            },
+            "files": {
+                str(p.relative_to(out)): {"sha256": sha(p), "size": p.stat().st_size}
+                for p in out.rglob("*")
+                if p.is_file()
+            },
+        },
+    )
+
+
+def linux(work, config):
+    os.environ["UV_OFFLINE"] = "1"
+    repo = work / "ghrah-observer"
+    out = work / "candidate"
+    clean(repo, config["sources"][repo.name])
+    build.export_desktop(
+        work, repo, Path(sys.executable), config["sources"][repo.name], None
+    )
+    run(
+        out / TARGET / "portable/bin/python",
+        "-I",
+        "-B",
+        ROOT / "tests/verify_candidate.py",
+        out,
+    )
+    installer = out / TARGET / "ghrah-desktop.run"
+    run(
+        "uv",
+        "run",
+        "--no-project",
+        "--python",
+        sys.executable,
+        "--with",
+        "pytest==9.2.0",
+        "python",
+        "-B",
+        "-m",
+        "pytest",
+        "--noconftest",
+        "-o",
+        "addopts=",
+        "-q",
+        str(repo / "ghrah-observer-tauri/tests/test_installer.py")
+        + "::test_cold_install_and_reopen",
+        env=dict(os.environ, GHRAH_DESKTOP_INSTALLER=str(installer)),
+    )
+    run(sys.executable, "-I", "-B", ROOT / "tests/verify_nightly_chat.py", installer)
+
+
+def warm(work):
+    """仅托管机器联网预热。依赖以发行仓文件名和摘要为准。"""
+    wheelhouse = work / "wheels"
+    wheelhouse.mkdir()
+    for row in build.WHEELS.read_text().splitlines():
+        digest, file = row.split()
+        name, version, _ = file.split("-", 2)
+        info = json.loads(
+            build.output(
+                "curl",
+                "-fsS",
+                "--retry",
+                "3",
+                "--max-time",
+                "60",
+                f"https://pypi.org/pypi/{name}/{version}/json",
+            )
+        )
+        (url,) = (
+            item["url"]
+            for item in info["urls"]
+            if item["filename"] == file and item["digests"]["sha256"] == digest
+        )
+        require(
+            url.startswith("https://files.pythonhosted.org/")
+            and Path(file).name == file,
+            "wheel 下载来源不符",
+        )
+        run(
+            "curl",
+            "-fsS",
+            "--retry",
+            "3",
+            "--max-time",
+            "90",
+            url,
+            "-o",
+            wheelhouse / file,
+        )
+        require(sha(wheelhouse / file) == digest, f"wheel 摘要不符 {file}")
+    env = work / "warm"
+    run("uv", "venv", "--python", sys.executable, env)
+    for path in sorted(work.glob("*/uv-build-constraints.txt")) + sorted(
+        work.glob("*/*/uv-build-constraints.txt")
+    ):
+        run("uv", "pip", "install", "--python", env / "bin/python", "-r", path)
+    chain = work / "ghrah-toolchain"
+    deps = work / "deps.txt"
+    run(
+        "uv",
+        "export",
+        "--frozen",
+        "--no-header",
+        "--quiet",
+        "--no-dev",
+        "--no-emit-project",
+        "--no-emit-package",
+        "mei",
+        "-o",
+        deps,
+        cwd=chain,
+    )
+    run(
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        env / "bin/python",
+        "--require-hashes",
+        "-r",
+        deps,
+    )
+    run(
+        "uv",
+        "run",
+        "--no-project",
+        "--python",
+        sys.executable,
+        "--with",
+        "pytest==9.2.0",
+        "python",
+        "-m",
+        "pytest",
+        "--version",
+    )
+    for folder in (
+        "ghrah-agent/web",
+        "ghrah-core/web",
+        "ghrah-agentconf-client/web",
+        "ghrah-observer/ghrah-observer-web",
+    ):
+        run(
+            "pnpm",
+            "install",
+            "--frozen-lockfile",
+            "--ignore-scripts",
+            cwd=work / folder,
+        )
+    run("cargo", "fetch", "--locked", cwd=work / "ghrah-observer/ghrah-observer-tauri")

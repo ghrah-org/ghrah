@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import tomllib
 from pathlib import Path
 
 from scripts import build, nightly
@@ -49,8 +50,13 @@ def compare(baseline, directory, digest, names):
 
 
 def main():
-    batch = nightly.selection()
-    policy = batch["policy"]
+    # 保留历史修订 9 对照入口，不把旧组合带入日构建。
+    policy = tomllib.loads((build.ROOT / ".github/release/r9-compare.toml").read_text())
+    batch = dict(
+        tomllib.loads(build.LOCK.read_text()),
+        policy=policy,
+        locks={p.name: build.sha(p) for p in (build.LOCK, build.WHEELS)},
+    )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("repo", choices=policy["pending"])

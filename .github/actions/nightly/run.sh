@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# 托管作业和本地演练共用此入口。各步骤通过冻结回执核对批次。
+set -euo pipefail
+export GNUPGHOME
+GNUPGHOME=$(mktemp -d)
+gpg --batch --no-autostart --import .github/release/sources.asc
+git verify-commit "$GITHUB_SHA"
+py=$(uv python find --system --offline 3.15.2)
+export PATH="$(dirname "$py"):$PATH"
+export PYTHONNOUSERSITE=1 UV_PYTHON_DOWNLOADS=never
+unset PYTHONPATH VIRTUAL_ENV
+nightly_step() {
+    echo "::group::Nightly · $1"
+    "$py" -B -m scripts.nightly "$1"
+    echo '::endgroup::'
+}
+nightly_step freeze
+record_result() {
+    exit_code=$?
+    export RESULT=failure
+    if ((exit_code == 0)); then RESULT=success; fi
+    nightly_step finish
+    exit "$exit_code"
+}
+trap record_result EXIT
+"$py" -B -m unittest discover -s tests
+nightly_step sources
+nightly_step packages
+nightly_step linux

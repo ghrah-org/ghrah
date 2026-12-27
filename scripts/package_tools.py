@@ -1,0 +1,66 @@
+"""用已构建的工具 wheel 原样分包，供日期发行和日构建共用。"""
+
+import shutil
+import sys
+import tomllib
+from pathlib import Path
+
+import tomlkit
+from mei.application.packaging import stage_static
+from mei.archive_writer import write_batch
+from mei.index import build_index
+from mei.recipe import load_recipe
+
+
+def revised_packages(work, definitions, inputs, revisions, target):
+    """为本地构建的不同字节分配独立修订，不改上游配方或已生成的归档。"""
+    base = work / "local/ghrah"
+    base.mkdir(parents=True)
+    packages, stage = {}, []
+    for name, revision in revisions.items():
+        spec = definitions[name]
+        if revision <= spec["revision"]:
+            raise ValueError(f"本地修订必须递增 {name}")
+        spec["revision"] = revision
+        for dep in spec.get("requires", []):
+            if dep["id"] in revisions and "revision" in dep:
+                dep["revision"] = revisions[dep["id"]]
+        packages[name] = spec
+        for path, src in inputs[name]:
+            dest = base / name / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+            stage.append({"from": f"recipe/{name}/{path}", "to": path})
+    recipe = {
+        "kind": "packaging",
+        "schema": 3,
+        "targets": [target],
+        "packages": packages,
+        "stage": stage,
+    }
+    (base / "recipe.toml").write_text(tomlkit.dumps(recipe))
+    stage_static(load_recipe(base.parent), work / "stage")
+    return write_batch(work / "stage/packages", work / "revised")["archives"]
+
+
+def indexes(work, config):
+    out = work / "candidate"
+    definitions, inputs = {}, {}
+    for name in ("mei", "ghrah-toolchain"):
+        recipe = work / name / "ghrah/recipe.toml"
+        definitions[name] = tomllib.loads(recipe.read_text())["packages"][name]
+        (wheel,) = (out / "tools").glob(name.replace("-", "_") + "-*.whl")
+        inputs[name] = [(f"lib/{name}/{wheel.name}", wheel)]
+    archives = revised_packages(
+        work, definitions, inputs, config["admin_revisions"], "linux-x86_64"
+    )
+    build_index(
+        out / "admin", [work / "revised" / entry["file"] for entry in archives.values()]
+    )
+    shutil.copyfile(work / "local/ghrah/recipe.toml", out / "receipts/admin.toml")
+    parts = sorted((work / "parts").glob("*/archives/*.ghpkg"))
+    build_index(work / "selection/index", parts)
+
+
+if __name__ == "__main__":
+    indexes(Path(sys.argv[1]), tomllib.loads(Path(sys.argv[2]).read_text()))
