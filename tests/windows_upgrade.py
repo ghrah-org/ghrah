@@ -1,12 +1,12 @@
 """在普通用户的 Windows 桌面会话中验证两个受信安装器，使用全新测试目录。"""
 
+import argparse
 import hashlib
 import json
 import os
 import socket
 import sqlite3
 import subprocess
-import sys
 import tomllib
 import traceback
 from contextlib import closing
@@ -77,6 +77,10 @@ def status(revision, running):
 
 
 def launch(revision):
+    if revision < 7:
+        # 老宿主还没有 --verify-desktop，用同一安装器提供的运行入口核对实时服务。
+        runtime("open")
+        return status(revision, True)
     subprocess.run(
         [APP / "ghrah-observer-tauri.exe", "--verify-desktop"],
         cwd=APP,
@@ -151,31 +155,39 @@ def main():
             [os.environ["SystemRoot"] + "\\System32", os.environ["SystemRoot"]]
         ),
     )
-    for rev, expected in zip((7, 8), sys.argv[1:], strict=True):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("old_sha")
+    parser.add_argument("new_sha")
+    parser.add_argument("--previous", type=int, default=7)
+    parser.add_argument("--current", type=int, default=8)
+    args = parser.parse_args()
+    previous, current = args.previous, args.current
+    assert 0 < previous < current
+    for rev, expected in ((previous, args.old_sha), (current, args.new_sha)):
         assert digest(ROOT / f"r{rev}.exe") == expected.lower()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 4112))
-    setup(7)
+    setup(previous)
     try:
-        launch(7)
+        launch(previous)
         runtime("stop")
-        status(7, False)
+        status(previous, False)
         before = seed()
         old = CURRENT.resolve()
-        launch(7)
-        setup(8)
-        status(8, False)
+        launch(previous)
+        setup(current)
+        status(current, False)
         snap = check_data(before, old)
-        pid = launch(8)
+        pid = launch(current)
         check_data(before, old, True)
-        setup(8)
-        assert status(8, True) == pid
+        setup(current)
+        assert status(current, True) == pid
         assert check_data(before, old, True) == snap
         log("repeat install retained pid and single snapshot")
     finally:
         if runtime("status")["state"] == "running":
             runtime("stop")
-    status(8, False)
+    status(current, False)
     log("PASS")
 
 

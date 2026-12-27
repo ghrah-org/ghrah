@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$PreviousSha,
-    [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$CurrentSha
+    [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$CurrentSha,
+    [ValidateRange(1,2147483647)][int]$Previous = 7,
+    [ValidateRange(1,2147483647)][int]$Current = 8
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +16,7 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $name = 'ghrah-upgrade-' + [guid]::NewGuid().ToString('N')
 $action = New-ScheduledTaskAction -Execute $python -WorkingDirectory $PSScriptRoot -Argument (
-    '-I -B windows_upgrade.py ' + $PreviousSha + ' ' + $CurrentSha
+    '-I -B windows_upgrade.py ' + $PreviousSha + ' ' + $CurrentSha + ' --previous ' + $Previous + ' --current ' + $Current
 )
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null

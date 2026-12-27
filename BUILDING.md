@@ -105,3 +105,47 @@ GHRAH_DESKTOP_CLIENTS="$(realpath "$out/..")" python -I -B -m pytest -q \
 ```
 
 向试用者提供 ZIP 和对应的 `.sha256` 文件。保留 `candidate.json` 和 `host.json` 以核对构建脚本、工具版本、来源提交和应用文件。
+
+## 从交付物独立验收
+
+验收使用已核验签名的发行仓检出。把[验收输入锁](tests/fixtures/acceptance.json)留在检出中，另把待验文件放入空目录。输入锁仅供离线复验指定批次。引用新候选时须由接收方独立核对提交和原始摘要，不能让候选自带的文件决定信任范围。
+
+| 输入目录 | 内容 |
+| --- | --- |
+| `legacy/` | 含 SHA256SUMS 的原仓保全副本。托管运行只保留元数据时，不能据此证明远端归档仍可下载 |
+| `runs/` | 每次 GitHub Actions 尝试的原始 JSON，以运行号命名。保留首次接收的文件字节，包括旧运行的归档副本 |
+| `media/` | 已发布的日期版原始安装媒介、校验和与 release.json |
+| `desktop/` | 独立启动器、宿主、基础环境的双平台原始归档及 artifacts.json |
+| `sources/` | 每个来源的原始制包回执，按完整提交号命名为 JSON |
+| `linux-x86_64/`、`windows-x86_64/` | `baseline/{5,6,7,9}.json` 保存对应安装中原始 runtime-plan.json。待验的 `first/` 和 `second/` 各含 index 和 release，两个修订之间仅允许组合和编辑器变化 |
+
+在发行仓根目录执行总核对。将报告写到输入目录外。命令检查来源、历史、同一包身份的字节、成员依赖、文件归属和平台差异。报告中的组件来源按 Linux 交付回执登记，Windows 另核对锁定计划、对应包和可移植成员文件。总核对不会发布或改写发行锁。
+
+```sh
+uv run --offline --no-project --python 3.15.2 python -I -B scripts/verify_package_releases.py \
+  "$inputs" --policy tests/fixtures/acceptance.json > report.json
+```
+
+再将目标目录、受信脚本和输入锁交给目标机。使用已验收的独立基础环境中的 Python 执行下面的命令。示例目标为 Linux，Windows 使用 `windows-x86_64`。两个空安装库各自读取 mei 原始源、还原运行计划并比对摘要。这个步骤只验指定平台，不代替总核对。
+
+```sh
+"$python" -I -B scripts/verify_package_releases.py "$inputs/linux-x86_64" \
+  --policy tests/fixtures/acceptance.json --replay linux-x86_64
+```
+
+### 验证已接管实例
+
+只在隔离的测试目录和普通用户桌面会话中运行。每次使用全新、已安装且已停机的测试实例，确保 4112 端口空闲。脚本修改测试快照配置、创建业务样本并启停实例。不要指定个人安装目录。准备工作如下。
+
+1. 用受信的原安装器安装测试实例。Linux 将 XDG_DATA_HOME、Windows 将 LOCALAPPDATA 指向工作目录下的 `d6`。记录原安装目录的绝对路径为 `app`，保留原解释器。把完整安装器移出本次测试路径。
+2. 在工作目录放置已核对的 artifacts.json 和本平台三个原始归档，分别解出 launcher、host 和 base，保留文件权限。从受信的验收输入锁读取 desktop 字段作为下方的 `pin`。单独提供与原代、目标代匹配的原始索引及目标计划。
+3. 使用原安装内的 Python 运行已核验的脚本。下面示例重放修订 6 到 7，验证窗口占用、快照目录不可写、确认前退出、恢复、重试和幂等。省略 `--joint` 可先单独更新宿主，核对后台进程没有重启。仅验证首装时省略目标、计划、索引和故障选项。
+
+```sh
+"$original_python" -I -B "$checkout/scripts/verify_release_upgrade.py" \
+  --app "$app" --data d6 --revision 6 --target 7 --artifacts-sha256 "$pin" \
+  --plan "$new/release/runtime-plan.json" --index "$old/index" --index "$new/index" \
+  --joint --faults --recover
+```
+
+保留 `proof-d6/` 中的回执、日志与中文文稿。脚本每 100 毫秒采样 Observer 静态入口，失败起点至首次恢复响应的时间是观测中断时长。没有完整观测时报告为空。整包升级另用 Windows 的 [PowerShell 入口](tests/run_windows_upgrade.ps1)，可传 `-Previous 6 -Current 9` 和相应摘要，目录中的文件名也应改为 `r6.exe`、`r9.exe`。
