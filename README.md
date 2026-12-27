@@ -2,9 +2,11 @@
 
 > 参伍以变，错综其数
 
-这里是九夏 AgentOS 的主发行仓库。我们每周一构建新版本，使用日期作为发行标签。
+这里是九夏 AgentOS 的主发行仓库。日期版本使用 `YYYY.MM.DD` 标签。Nightly 独立跟踪开发主线，开放分发时以 `nightly-YYYY.MM.DD.运行序号` 标记 GitHub 预发布。
 
 ## 下载与安装
+
+Nightly 首期提供三种 Linux x86_64 系统包与 Windows x64 整包，暂不提供 macOS。Agent 仍处于 **unstable** 阶段，请用项目副本试用并先备份。反馈时请附上完整标签，旧版回退前请核对数据库兼容性。
 
 下表适用于新构建。历史版本按当时的发行说明安装。请在 [GitHub Releases](https://github.com/ghrah-org/ghrah/releases) 选择版本，从 **Assets** 下载安装文件和同名的 `.sha256` 校验文件。
 

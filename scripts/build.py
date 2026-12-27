@@ -310,7 +310,9 @@ def desktop(work, product, python, config):
     export_desktop(work, product, python, config["sources"]["ghrah-monorepo"], version)
 
 
-def export_desktop(work, product, python, source_commit, version):
+def export_desktop(
+    work, product, python, source_commit, version, *, package_revision=None
+):
     out = work / "candidate"
     export = [python, "-I", product / "scripts/export_desktop.py"]
     host = work / "host"
@@ -353,7 +355,7 @@ def export_desktop(work, product, python, source_commit, version):
         == sha(out / "runtime/release/runtime-plan.json"),
         "系统包与候选运行计划不匹配",
     )
-    linux_packages.package(bundle, version)
+    linux_packages.package(bundle, version, package_revision=package_revision)
 
 
 def check_yaml(folder, requirements, expected):

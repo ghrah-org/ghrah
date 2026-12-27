@@ -1,0 +1,72 @@
+name: 发布九夏 Nightly
+run-name: Nightly 预发布 · ${{ github.event.workflow_run.run_number }} · ${{ github.event.workflow_run.run_attempt }}
+
+on:
+  workflow_run:
+    workflows: ['Nightly · Linux + Windows 独立仓构建']
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: publish-nightly
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'ghrah-org/ghrah' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      vars.GHRAH_NIGHTLY_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # 使用默认分支的发布程序，绝不执行上游交接件中的代码。
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 校验同批原件、草稿及公开下载
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          NIGHTLY_PUBLISH_ENABLED: ${{ vars.GHRAH_NIGHTLY_PUBLISH_ENABLED }}
+        run: python3 -B -m scripts.nightly_publish
+
+  cleanup:
+    needs: publish
+    if: >-
+      always() && github.repository == 'ghrah-org/ghrah' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: 仅清理上游本次尝试的安装器交接件
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_ID: ${{ github.event.workflow_run.id }}
+          UPSTREAM_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          media_ids() {
+            gh api --paginate "$api/runs/$UPSTREAM_ID/artifacts?per_page=100" |
+              jq -r --arg suffix "$UPSTREAM_ID-$UPSTREAM_ATTEMPT" '.artifacts[] |
+                select(.name == ("nightly-media-linux-" + $suffix) or
+                       .name == ("nightly-media-windows-" + $suffix)) | .id'
+          }
+          ids=$(media_ids)
+          for id in $ids; do
+            gh api --method DELETE "$api/artifacts/$id"
+          done
+          remaining=$(media_ids)
+          test -z "$remaining"

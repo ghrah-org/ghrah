@@ -6,6 +6,11 @@ on:
     # 北京时间次日 03:39
     - cron: '39 19 * * *'
   workflow_dispatch:
+    inputs:
+      draft_only:
+        description: 公开分发开启时只生成并核验草稿
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,6 +68,9 @@ jobs:
             echo "NIGHTLY_RETRY=$PWD/.build/first/nightly.json" >> "$GITHUB_ENV"
           fi
       - name: 验签八仓、独立制包、组合重放、安装和首聊
+        env:
+          NIGHTLY_PUBLISH_ENABLED: ${{ vars.GHRAH_NIGHTLY_PUBLISH_ENABLED }}
+          NIGHTLY_DRAFT_ONLY: ${{ inputs.draft_only || false }}
         run: bash .github/actions/nightly/run.sh
       - name: 保留 Linux 验收回执及首次选源记录
         if: always() && hashFiles('.build/nightly/nightly.json') != ''
@@ -87,6 +95,20 @@ jobs:
         with:
           name: windows-inputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: .build/nightly/windows/inputs.zip
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: 暂存三种已验收的 Linux 安装器
+        if: vars.GHRAH_NIGHTLY_PUBLISH_ENABLED == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nightly-media-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .build/nightly/candidate/linux-x86_64/*.deb
+            .build/nightly/candidate/linux-x86_64/*.rpm
+            .build/nightly/candidate/linux-x86_64/*.pkg.tar.zst
           include-hidden-files: true
           compression-level: 0
           retention-days: 1
@@ -161,6 +183,7 @@ jobs:
       - name: 验签本批 Observer，构建 NSIS 整包并核对两平台
         env:
           LINUX_ATTEMPT: ${{ needs.linux.outputs.attempt }}
+          NATIVE_ATTEMPT: ${{ needs.windows-native.outputs.attempt }}
           LINUX_SHA: ${{ needs.linux.outputs.receipt }}
           INPUTS_SHA: ${{ needs.linux.outputs.inputs }}
           RESULT_SHA: ${{ needs.windows-native.outputs.result }}
@@ -184,6 +207,17 @@ jobs:
           path: .build/nightly/windows/windows.json
           include-hidden-files: true
           retention-days: 14
+          if-no-files-found: error
+
+      - name: 暂存已验收的 Windows 整包
+        if: vars.GHRAH_NIGHTLY_PUBLISH_ENABLED == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nightly-media-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .build/nightly/candidate/windows-x86_64/ghrah-desktop-windows-x86_64.exe
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 1
           if-no-files-found: error
 
   cleanup:

@@ -48,12 +48,23 @@ def selection():
     }
 
 
+def publish_mode():
+    if (
+        os.environ["GITHUB_EVENT_NAME"] not in ("schedule", "workflow_dispatch")
+        or os.getenv("NIGHTLY_PUBLISH_ENABLED") != "true"
+    ):
+        return "off"
+    return "draft" if os.getenv("NIGHTLY_DRAFT_ONLY") == "true" else "public"
+
+
 def inputs():
     return {
         **selection(),
         "repository": "ghrah-org/ghrah",
         "commit": os.environ["GITHUB_SHA"],
         "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_number": os.getenv("GITHUB_RUN_NUMBER", ""),
+        "publish_mode": publish_mode(),
         "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
         "event": os.environ["GITHUB_EVENT_NAME"],
     }
@@ -94,12 +105,24 @@ def resolve(batch):
         build.require(
             all(
                 previous[k] == batch[k]
-                for k in ("repository", "run_id", "commit", "locks", "event", "policy")
+                for k in (
+                    "repository",
+                    "run_id",
+                    "run_number",
+                    "commit",
+                    "locks",
+                    "event",
+                    "policy",
+                )
             )
             and previous["attempt"] == "1"
             and set(previous["sources"]) == set(original)
             and all(SHA.fullmatch(v) for v in previous["sources"].values()),
             "无法重用首次运行的完整来源快照",
+        )
+        build.require(
+            batch["publish_mode"] in ("off", previous["publish_mode"]),
+            "重跑不能扩大或切换首次发布范围",
         )
         for key in ("sources", "observations", "serial", "date"):
             batch[key] = previous[key]
@@ -143,6 +166,7 @@ def freeze():
                 now, batch["history"], local=batch["event"] == "local"
             )
         resolve(batch)
+        batch["linux_revision"] = batch["serial"]
         for member in build.read(split_build.MEMBERS)["members"]:
             history.remember(batch["history"], member["id"], member)
     except Exception:
@@ -151,7 +175,18 @@ def freeze():
     build.write(REPORT, batch)
     build.write(
         BASE / "snapshot.json",
-        {k: batch[k] for k in ("sources", "serial", "date", "observations")},
+        {
+            k: batch[k]
+            for k in (
+                "sources",
+                "serial",
+                "date",
+                "observations",
+                "linux_revision",
+                "publish_mode",
+                "run_number",
+            )
+        },
     )
 
 
@@ -256,7 +291,7 @@ def finish(batch, result):
         build.require(batch["verified"] == check(batch, CANDIDATE), "受验批次发生变化")
         bundle = CANDIDATE / build.TARGET
         digests = linux_packages.media(
-            bundle, batch["date"].replace("-", "."), batch["revision"]
+            bundle, batch["date"].replace("-", "."), batch["linux_revision"]
         )
         checks = build.read(bundle / "checksums.json")
         build.require(
@@ -273,6 +308,9 @@ def finish(batch, result):
         )
         batch["host_sha256"] = build.sha(bundle / "portable/host.json")
         batch["installers_sha256"] = digests
+        batch["installer_sizes"] = {
+            name: (bundle / name).stat().st_size for name in digests
+        }
     if result != "success":
         contract = BASE / "contract/manifest.json"
         if contract.exists():
@@ -290,7 +328,7 @@ def finish(batch, result):
         )
         print(
             f"\n{batch['version']} · {batch.get('date', '本地')} · "
-            f"修订 {batch['revision'] or '未装配'}，只做集成验证。\n",
+            f"修订 {batch['revision'] or '未装配'}，分发模式 {batch.get('publish_mode', 'off')}。\n",
             file=summary,
         )
         if result != "success":
@@ -353,7 +391,7 @@ def main():
         version = batch["date"].replace("-", ".")
         split_build.linux(BASE, config, version)
         batch["tested"] = linux_packages.media(
-            CANDIDATE / build.TARGET, version, batch["revision"]
+            CANDIDATE / build.TARGET, version, batch["linux_revision"]
         )
         build.write(REPORT, batch)
     else:

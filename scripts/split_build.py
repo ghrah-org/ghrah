@@ -336,7 +336,12 @@ def linux(work, config, version):
     out = work / "candidate"
     clean(repo, config["sources"][repo.name])
     build.export_desktop(
-        work, repo, Path(sys.executable), config["sources"][repo.name], version
+        work,
+        repo,
+        Path(sys.executable),
+        config["sources"][repo.name],
+        version,
+        package_revision=config["serial"],
     )
     # 程序目录只读复用，独立的临时用户目录隔离安装和首聊。
     with tempfile.TemporaryDirectory(dir=work, prefix="test-") as temp:

@@ -156,14 +156,14 @@ def media(folder, version, revision):
     return result
 
 
-def package(bundle, version):
+def package(bundle, version, *, package_revision=None):
     bundle = bundle.resolve(strict=True)
     root = bundle / "portable"
     checks = read(bundle / "checksums.json")
     if digest(root / "bundle.json") != checks["bundle.json"]:
         raise ValueError("Observer 文件清单摘要不符")
     profile = read(root / "release/runtime-plan.json")["assembly"]["profile"]
-    revision = profile["revision"]
+    revision = profile["revision"] if package_revision is None else package_revision
     deb, rpm, arch = names(version, revision)
     if {f.name for f in bundle.iterdir()} != {"portable", "checksums.json"}:
         raise ValueError("仅接受全新导出的 Observer 程序目录和回执")

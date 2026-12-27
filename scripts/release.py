@@ -170,6 +170,10 @@ def check_assets(data, remote, *, complete=True):
         name: hashlib.sha256(content).hexdigest()
         for name, content in metadata(data).items()
     }
+    return verify_remote_assets(expected, remote, complete=complete)
+
+
+def verify_remote_assets(expected, remote, *, complete=True):
     names = {item["name"] for item in remote}
     if (
         len(names) != len(remote)

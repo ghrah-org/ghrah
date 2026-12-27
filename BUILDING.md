@@ -55,15 +55,34 @@ py=$(uv python find --offline --system 3.15.2)
 
 ### 启用托管调度前
 
-默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 19:39（北京时间次日 03:39）的调度。运行号和尝试次数共同标识一批。Linux 作业上传 `nightly.json`，Windows 封装作业上传 `windows.json`，两份回执均保留 14 天。两平台都通过才计作成功。Nightly 不上传桌面安装器，不更新软件源和下载入口。
+默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 19:39（北京时间次日 03:39）的调度。运行号和尝试次数共同标识一批。Linux 作业上传 `nightly.json`，Windows 封装作业上传 `windows.json`，两份回执均保留 14 天。两平台都通过才计作成功。公开分发默认关闭，关闭时不上传安装器。Nightly 不更新软件源和产品站。
 
 托管的三个作业通过 Actions 临时传递 `inputs.zip` 和 `result.zip`，各作业按运行号、尝试次数和 SHA-256 校验交接。独立清理作业无源码检出，只删除当前运行的两类临时附件并检查结果。临时附件包含组件、依赖和原生运行时，清理前有下载权限的用户可取得。清理未完成时保留期为 1 天。重跑请选全部作业，按首次快照重新生成交接文件。
 
-[批次记录](scripts/nightly_history.py)保留已验收的包名、版本、修订与摘要。相同组合复用修订，新组合按距 2026 年元旦 UTC 的秒数分配递增修订，托管取偶数，本地取奇数。此编号仅供内部验收。发行仓同一检出的本地作业通过 `flock` 串行，共用 `.build/nightly-history/latest.json`。不同机器的本地记录互不共享，不要把本地候选直接并入发布源。
+[批次记录](scripts/nightly_history.py)保留已验收的包名、版本、修订与摘要。相同组合复用修订，新组合按距 2026 年元旦 UTC 的秒数分配递增修订，托管取偶数，本地取奇数。Nightly Linux 包单独使用本批递增序号 `serial`，记为 `linux_revision`。即使同一天只有宿主发生变化，也能区分两个安装包。发行仓同一检出的本地作业通过 `flock` 串行，共用 `.build/nightly-history/latest.json`。不同机器的本地记录互不共享，不要把本地候选直接并入发布源。
 
 托管作业读取上一次成功运行的累计记录，重跑同一运行号时还需下载首次尝试的来源快照。无法取得已有记录、首次快照不完整或来源不符时停止。附件留存期内应归档成功回执，超过留存期后需要先恢复验收记录。要取最新主线请发起新运行。
 
 日期标签发布仍使用原三平台构建流程。历史修订 9 可继续用 `python -m scripts.compare_delivery "$out" ghrah-agent "$DELIVERY" "$RECEIPT_SHA256"` 核对独立交付。
+
+### Nightly 公开预发布
+
+[发布工作流](.github/workflows/nightly-publish.yml)接收同仓 `main` 的 [Nightly](.github/workflows/nightly.yml) 完成事件。构建、公开和日期版本是三个独立决定。操作前先确认本批安装器、许可材料和[发行说明模板](.github/release/nightly.md)适合公开。公开仓的 Actions 临时附件在清理前可由具备下载权限的用户获取，包括仅草稿演练时。
+
+| 仓库变量和手动选项 | 结果 |
+| --- | --- |
+| `GHRAH_NIGHTLY_ENABLED` 未设为 `true` | 不构建 |
+| 只启用构建 | 保留两份验收回执，不交接安装器 |
+| 另设 `GHRAH_NIGHTLY_PUBLISH_ENABLED=true`，手动勾选 `draft_only` | 生成同批草稿并核对附件，不转公开。后续定时运行仍按公开开关执行 |
+| 两个开关均启用，正常手动或定时运行 | 当全部验收通过时自动公开预发布 |
+
+预发布标签是 `nightly-YYYY.MM.DD.运行序号`，日期取冻结的北京时间，序号取上游 `run_number`，标签指向上游发行提交。用 `gh workflow run nightly.yml --ref main` 发起新批次。核对草稿时追加 `-f draft_only=true`。只想暂停分发可将公开开关设为 `false`，同时检查并按需取消已开始的发布作业。不要把已公开标签移到其他提交。
+
+[交接校验](scripts/nightly_release.py)检查两份回执和四件原始文件，验证来源、尝试次数、文件名、大小、SHA-256 及运行计划身份，生成并复核四份同名摘要。[发布程序](scripts/nightly_publish.py)按上一份公开 Nightly 的记录生成变化说明，先上传草稿，核对八件后才公开。公开后再次下载比对。发布作业只运行默认分支代码。发布完成后清理本轮安装器交接件。发布失败保留交接件最多 1 天，原有构建回执仍保留 14 天。
+
+- 上传中断或公开后复核失败时，优先重跑发布工作流的失败作业。同名草稿只补齐缺件，已经公开的同批只做核对。遇到冲突、较新批次已经公开、原件已丢失或草稿内容不符时停止，检查原件并按需发起新批次。
+- 构建环节失败时重跑全部构建作业。重试沿用首次冻结的来源、日期、序号和标签，不得从关闭或仅草稿升级到公开。有新组件或要从草稿转到正式 Nightly 时发起新运行。
+- 验收标准为同名 Pre-release、四个安装器和四份校验文件、可读正文及可复核摘要。检查上游只剩两份回执，日期版本和 Latest 未改变。GitHub 自动提供的源码下载不计入项目上传件。
 
 ## 按日期发布
 
@@ -97,7 +116,7 @@ uv run --no-project --offline --python 3.15.2 python scripts/build.py \
 
 将四个变量设为对应仓库和 wheel 目录的路径。以普通用户执行打包。Ubuntu 24.04 的构建工具包括 `dpkg-dev rpm libarchive-tools makepkg pacman-package-manager fakeroot file debugedit zstd`，在新建的 Ubuntu 构建机上首次通过系统的 pacman 初始化本地数据库，见[工作流](.github/actions/linux/action.yml)。不需要导入 Arch 软件源。打包与运行均使用系统的 WebKitGTK 4.1，禁止携带浏览器引擎、辅助进程和配套私有库。
 
-[封装工具](scripts/linux_packages.py)读取 Observer 的 `portable/` 和 `checksums.json`。也可在刚导出的目录上单独运行 `python3 scripts/linux_packages.py 路径 --version 2026.12.28`。日期来自常规构建的 `RELEASE_DATE` 或 Nightly 冻结的北京时间，包修订取运行计划的主版修订。DEB 和 RPM 共用文件树，Arch 使用同一份 DEB 的数据区。三种包解开后逐文件比较内容、权限和相对链接。发布前须在各目标系统实装、启动、验证升级和卸载重装。正式构建仍需完成许可、签名和来源核对，不能把 Nightly 试验件直接改名发布。
+[封装工具](scripts/linux_packages.py)读取 Observer 的 `portable/` 和 `checksums.json`。也可在刚导出的目录上单独运行 `python3 scripts/linux_packages.py 路径 --version 2026.12.28`。日期来自常规构建的 `RELEASE_DATE` 或 Nightly 冻结的北京时间，日期构建和单独封装使用运行计划的主版修订，Nightly 使用本批 Linux 包修订。DEB 和 RPM 共用文件树，Arch 使用同一份 DEB 的数据区。三种包解开后逐文件比较内容、权限和相对链接。发布前须在各目标系统实装、启动、验证升级和卸载重装。正式构建仍需完成许可、签名和来源核对，不能把 Nightly 试验件直接改名发布。
 
 输出中，`runtime/index` 含主版组合和运行成员，`admin` 单独存放两个管理包。`tools` 和 `wheels` 分别提供引导工具和运行依赖。`candidate.json` 记录来源、工具和交付文件摘要。`linux-x86_64/` 下有三种原生包、校验文件、[本地 Arch 配方](packaging/arch/README.md)和供验收使用的程序目录。
 
