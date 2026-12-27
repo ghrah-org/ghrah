@@ -4,9 +4,9 @@
 
 ## Nightly 复建与拆仓核对
 
-[Linux Nightly](.github/workflows/nightly.yml) 每次新运行从八个独立仓解析 `main`，在执行组件代码前按完整提交检出并验签。任何一仓无法取源或验签即停止。批次日期按北京时间记录。分支在构建途中前进时，下次新运行才会取到新提交。
+[Linux 和 Windows Nightly](.github/workflows/nightly.yml) 每次新运行从八个独立仓解析 `main`，在执行组件代码前按完整提交检出并验签。任何一仓无法取源或验签即停止。批次日期按北京时间记录。分支在构建途中前进时，下次新运行才会取到新提交。
 
-[修订 31 的固定输入](locks/nightly/r31.toml)保留给历史复建。发行仓持有[来源与配方映射](.github/nightly.toml)、[组合声明](locks/nightly/packages.toml)、[成员锁](locks/nightly/distribution-lock.json)、[运行依赖](locks/nightly/runtime-requirements.txt)和 [48 个 Linux wheel 的摘要](locks/linux-x86_64.sha256)。升级或重跑不得用本次输出自动更新这些基准。
+[修订 31 的固定输入](locks/nightly/r31.toml)保留给历史复建。发行仓持有[来源与配方映射](.github/nightly.toml)、[组合声明](locks/nightly/packages.toml)、[成员锁](locks/nightly/distribution-lock.json)、[运行依赖](locks/nightly/runtime-requirements.txt)、[Linux 依赖摘要](locks/linux-x86_64.sha256)和 [Windows 依赖摘要](locks/windows-x86_64.sha256)。升级或重跑不得用本次输出自动更新这些基准。
 
 | 来源 | 本次交付 |
 | --- | --- |
@@ -17,7 +17,7 @@
 
 ### 本地演练
 
-在已签名提交的发行仓根目录执行。使用支持 `git clone --revision` 的 Git、GnuPG、uv、独立 CPython 3.15.2、Node 26、pnpm 12、Bubblewrap、Rust、C 编译器、pkg-config、GTK 3、WebKitGTK 4.1 和 libsoup 3。预热各仓构建约束、工具链依赖、pytest 9.2.0、四个 Web 目录的 pnpm 缓存和 Observer 的 Cargo 缓存。非系统安装的开发库需设置 `PKG_CONFIG_PATH`、`LIBRARY_PATH`、`LD_LIBRARY_PATH` 和 `CARGO_HOME`。
+在已签名提交的发行仓根目录执行。使用支持 `git clone --revision` 的 Git、GnuPG、uv、独立 CPython 3.15.2、Node 26、pnpm 12、Bubblewrap、Rust、C 编译器、pkg-config、GTK 3、WebKitGTK 4.1 和 libsoup 3。封装还需要 dpkg-deb、rpmbuild、bsdtar、makepkg、pacman、fakeroot 和 zstd。使用普通用户构建，先确认 pacman 本地数据库已初始化。预热各仓构建约束、工具链依赖、pytest 9.2.0、四个 Web 目录的 pnpm 缓存和 Observer 的 Cargo 缓存。非系统安装的开发库需设置 `PKG_CONFIG_PATH`、`LIBRARY_PATH`、`LD_LIBRARY_PATH` 和 `CARGO_HOME`。
 
 ```sh
 bash scripts/simulate-nightly.sh "$REPOS" "$WHEELS" "$OUT"
@@ -41,9 +41,23 @@ bash scripts/simulate-nightly.sh "$MIRRORS" "$WHEELS" "$REMOTE_OUT"
 
 [构建脚本](scripts/split_build.py)逐仓验签，对十个成员逐个调用所属仓的 mei 配方，检查制包回执中的源码和配方提交，再与修订 31 及已验收批次的包身份、归档摘要核对。新修订按本批实际交付生成组合锁，额外工作区资源须在发行仓允许的清单中。只要有一个提供方缺失、重复、同号异包或依赖无法共同安装，就停止本批。通过后从空根重放索引，编译宿主，在本批工作目录下分配临时空间，验证冷安装、启动、重复安装、重启、桌面更新中断恢复以及[回环模型首聊](tests/verify_nightly_chat.py)。不使用真实模型密钥。
 
+### 同批构建 Windows x64
+
+Linux 验收完成后，在刚生成的干净检出内运行[独立仓 Windows 构建](scripts/nightly_windows.py)。本地需要[Windows 构建环境](#windows-x64-整包)，其中 `WINDOWS_DEPS` 是绝对路径。Windows 主机只接收核对过的配方、可移植成员、工具和依赖。装配完成后在 Linux 交叉编译并制作 NSIS 安装器。
+
+```sh
+cd "$OUT/checkout"
+py=$(uv python find --offline --system 3.15.2)
+"$py" -B -m scripts.nightly_windows local --cache "$WINDOWS_DEPS" --ssh windows
+```
+
+检查 `.build/nightly/windows/windows.json` 中的两平台摘要和 `.build/nightly/candidate/windows-x86_64/` 中的整包。Windows 使用本批独立 Observer 的安装脚本、运行时和宿主。核对十个成员、启动顺序、索引、依赖和宿主来源后才生成双平台回执。原地升级和中文错误提示另用实机验证。
+
 ### 启用托管调度前
 
-默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 19:39（北京时间次日 03:39）的调度。运行号和尝试次数共同标识一批。仅上传 `nightly.json`，保留 14 天。不上传安装器或中间包，不更新软件源和下载入口。
+默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 19:39（北京时间次日 03:39）的调度。运行号和尝试次数共同标识一批。Linux 作业上传 `nightly.json`，Windows 封装作业上传 `windows.json`，两份回执均保留 14 天。两平台都通过才计作成功。Nightly 不上传桌面安装器，不更新软件源和下载入口。
+
+托管的三个作业通过 Actions 临时传递 `inputs.zip` 和 `result.zip`，保留期为 1 天。它们含组件、依赖和原生运行时，公开仓有下载权限的用户可取得，启用前须核对分发范围。各作业按上游运行号、尝试次数和 SHA-256 校验交接。重跑失败作业时继续使用成功作业的原始输入。临时附件过期后应重跑全部作业，仍需保留首次来源快照。
 
 [批次记录](scripts/nightly_history.py)保留已验收的包名、版本、修订与摘要。相同组合复用修订，新组合按距 2026 年元旦 UTC 的秒数分配递增修订，托管取偶数，本地取奇数。此编号仅供内部验收。发行仓同一检出的本地作业通过 `flock` 串行，共用 `.build/nightly-history/latest.json`。不同机器的本地记录互不共享，不要把本地候选直接并入发布源。
 
