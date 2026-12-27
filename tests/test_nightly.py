@@ -1,5 +1,6 @@
 """验证主线选源、锁定批次和历史复建。"""
 
+import datetime
 import os
 import subprocess
 import sys
@@ -56,6 +57,69 @@ class NightlyTests(unittest.TestCase):
         self.assertEqual(record["sources"], dict.fromkeys(original, head))
         self.assertEqual(record["observations"]["mei"]["state"], "main")
         self.assertEqual(record["observations"]["mei"]["head"], head)
+
+    def test_main_missing_stops_at_freeze(self):
+        with (
+            patch.dict(os.environ, NIGHTLY_STEP="freeze"),
+            patch.object(build, "output", side_effect=["a" * 40, ""]),
+            patch.object(nightly, "observe", return_value={"state": "unavailable"}),
+            self.assertRaisesRegex(ValueError, "无法读取"),
+        ):
+            nightly.freeze()
+        failure = build.read(self.report)
+        self.assertEqual(failure["failed_step"], "freeze")
+        self.assertEqual(failure["sources"], {})
+
+    def test_retry_uses_first_heads_and_not_current_main(self):
+        batch = nightly.inputs()
+        first = dict(
+            batch,
+            sources=dict.fromkeys(batch["baseline_sources"], "b" * 40),
+            observations={},
+            date="2026-12-28",
+            serial=30000000,
+        )
+        build.write(self.report, first)
+        batch["attempt"] = "2"
+        with (
+            patch.dict(os.environ, NIGHTLY_RETRY=str(self.report)),
+            patch.object(nightly, "observe") as observe,
+        ):
+            nightly.resolve(batch)
+            observe.assert_not_called()
+            self.assertEqual(batch["sources"], first["sources"])
+            self.assertEqual(batch["serial"], first["serial"])
+            del first["sources"]["mei"]
+            build.write(self.report, first)
+            with self.assertRaisesRegex(ValueError, "首次运行"):
+                nightly.resolve(batch)
+
+    def test_history_reuses_revision_and_rejects_changed_bytes(self):
+        ledger = nightly.history.load_history(None)
+        now = datetime.datetime(2026, 12, 27, tzinfo=datetime.UTC)
+        serial = nightly.history.serial(now, ledger)
+        self.assertLessEqual(serial, 2147483647)
+        first = nightly.history.allocate(ledger, "ghrah", ["a"], serial)
+        next_serial = nightly.history.serial(now, ledger)
+        self.assertEqual(
+            nightly.history.allocate(ledger, "ghrah", ["a"], next_serial), first
+        )
+        self.assertGreater(
+            nightly.history.allocate(ledger, "ghrah", ["b"], next_serial), first
+        )
+        original = {"version": "1", "revision": 2, "sha256": "a" * 64}
+        nightly.history.remember(ledger, "member", original)
+        with self.assertRaisesRegex(ValueError, "不同字节"):
+            nightly.history.remember(ledger, "member", dict(original, sha256="b" * 64))
+
+    def test_pinned_replay_is_local_only(self):
+        with patch.dict(os.environ, NIGHTLY_MODE="r31"):
+            with self.assertRaisesRegex(ValueError, "仅在本地"):
+                nightly.inputs()
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="local"):
+                batch = dict(nightly.inputs(), sources={}, observations={})
+                nightly.resolve(batch)
+                self.assertEqual(batch["sources"], batch["baseline_sources"])
 
     def test_unavailable_is_not_unchanged(self):
         with patch.object(

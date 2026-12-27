@@ -1,10 +1,22 @@
 """Linux Nightly 的候选修订和跨批次归档核对。历史仅从成功验收的回执继承。"""
 
+import datetime
 import hashlib
 import json
 from pathlib import Path
 
 from scripts.build import TARGET, read, require, sha
+
+
+def serial(now, ledger):
+    # 配方修订上限为有符号 32 位。按秒计数，时钟回退或同秒重跑时避开已用值。
+    epoch = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+    value = max(
+        int((now - epoch).total_seconds()),
+        max(ledger["allocations"].values(), default=31) + 1,
+    )
+    require(31 < value <= 2147483647, "候选修订超出配方范围")
+    return value
 
 
 def load_history(path):

@@ -73,8 +73,14 @@ def indexes(work, config):
     ):
         raise ValueError("项目服务工作区资源超出发行仓允许的范围")
     if set(members) != required:
+        original = resource["members"].as_string()
         resource["members"] = members
-        layout.write_text(tomlkit.dumps(document))
+        updated = layout.read_text().replace(
+            original, resource["members"].as_string(), 1
+        )
+        if tomllib.loads(updated) != document.unwrap():
+            raise ValueError("候选布局只能更新工作区资源清单")
+        layout.write_text(updated)
     build_index(
         out / "admin", [work / "revised" / entry["file"] for entry in archives.values()]
     )

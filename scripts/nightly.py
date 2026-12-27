@@ -129,7 +129,6 @@ def freeze():
     now = datetime.datetime.now(datetime.UTC)
     batch.update(
         started_at=now.isoformat(),
-        serial=int(now.timestamp() * 1000),
         date=now.astimezone(datetime.timezone(datetime.timedelta(hours=8)))
         .date()
         .isoformat(),
@@ -138,8 +137,10 @@ def freeze():
         result="pending",
     )
     try:
-        resolve(batch)
         batch["history"] = history.load_history(os.getenv("NIGHTLY_PREVIOUS"))
+        if batch["attempt"] == "1":
+            batch["serial"] = history.serial(now, batch["history"])
+        resolve(batch)
         for member in build.read(split_build.MEMBERS)["members"]:
             history.remember(batch["history"], member["id"], member)
     except Exception:
