@@ -25,6 +25,11 @@ runs:
         curl -fsSL --retry 3 https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.28.0.tgz -o pnpm.tgz
         echo '8734f451508621cbcdfb5fe408b2e6057574394f3102d5bbc02184658afe2878a8b5605422fc6d2cbc5eb99fa5435441741c647859f50d84b144847707f3eb26  pnpm.tgz' | sha512sum -c -
         tar -xzf pnpm.tgz package/pnpm
-        sudo install -m755 package/pnpm /usr/local/bin/pnpm
-        /usr/local/bin/pnpm --version | grep -Fx 12.28.0
-        echo /usr/local/bin >> "$GITHUB_PATH"
+        # 只前置 pnpm 所在目录，避免系统 node 覆盖 setup-node 选择的版本。
+        sudo install -Dm755 package/pnpm /usr/local/lib/ghrah-pnpm/pnpm
+        echo /usr/local/lib/ghrah-pnpm >> "$GITHUB_PATH"
+    - name: 核对后续步骤实际使用的前端工具
+      shell: bash
+      run: |
+        node --version | grep -Fx v26.13.0
+        pnpm --version | grep -Fx 12.28.0
