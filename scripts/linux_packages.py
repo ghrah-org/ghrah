@@ -200,8 +200,19 @@ def package(bundle, version):
         shutil.rmtree(control.parent)
         spec = work / "desktop.spec"
         spec.write_text(render(LINUX / "desktop.spec"))
+        # RPM 6 的默认格式不能由当前 bsdtar 解包，统一使用兼容的 v4 格式。
         subprocess.run(
-            ["rpmbuild", "--define", f"_topdir {work}", "-bb", spec],
+            [
+                "rpmbuild",
+                "--define",
+                f"_topdir {work}",
+                "--define",
+                "_dbpath %{_topdir}/rpmdb",
+                "--define",
+                "_rpmformat 4",
+                "-bb",
+                spec,
+            ],
             check=True,
             env=env,
         )
