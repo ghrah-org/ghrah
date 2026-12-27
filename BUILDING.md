@@ -164,6 +164,26 @@ uv run --offline --no-project --python 3.15.2 python -I -B scripts/verify_packag
   --policy tests/fixtures/acceptance.json --replay linux-x86_64
 ```
 
+### 独立复验设置和编辑器
+
+在 Linux x86_64 上使用带有 mei 和工具链的已验收 Python。先在独立仓核验提交签名，从干净检出离线制包。接收方另备一个输入目录 `$apps`，按下表保存原始文件。验收脚本和摘要锁从受信发行仓取得。
+
+| 子目录 | 内容 |
+| --- | --- |
+| `r9/`、`r17/`、`r18/`、`r21/`、`r22/`、`r25/` | 各组合原始的 `index/` 和 `release/`。每份索引只含该组合及它的成员 |
+| `agentconf/` | 独立复建的两个设置包及对应的 `agentconf-settings-web.build.json` 和 `ghrah-agentconf-client.build.json` |
+| `editor/` | 独立复建的编辑器修订 2 和 `build.json` |
+| `original/` | 按完整提交号命名的设置组件原始交付 JSON 和其中登记的原始 `ghrah-agentconf-client.build.json` |
+
+```sh
+"$python" -I -B scripts/verify_applications.py "$apps" \
+  --fixtures tests/fixtures --out application-replay
+```
+
+输出目录须不存在。验收器从六个空库重装，逐一核对运行计划。9 → 17、17 → 18、21 → 22 各只允许组合包和指定成员变化。25 应沿用设置页和服务，编辑器仍为选装。所有复建包须与交付归档逐字节一致。设置服务允许回执中 Python 的绝对路径变化，解释器摘要和版本仍须相同。
+
+通过后，`application-replay/report.json` 记录来源、计划摘要及变化归档的字节总数。另将六份输出分别装入隔离实例，用应用仓的安装后测试核对设置读写和文稿保存。此处只验证应用交付，不授予发布权限。测试期间可以先推进组件验收，跨版本人工恢复演练留到正式切换评审前。遇到 `manual-after-start` 仍按上文保留现场。
+
 ### 验证已接管实例
 
 只在隔离的测试目录和普通用户桌面会话中运行。每次使用全新、已安装且已停机的测试实例，确保 4112 端口空闲。脚本修改测试快照配置、创建业务样本并启停实例。不要指定个人安装目录。准备工作如下。

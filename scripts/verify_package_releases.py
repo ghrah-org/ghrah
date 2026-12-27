@@ -91,10 +91,12 @@ def dependencies(row, locked):
     require(not row["conflicts"] and not row.get("hooks"), "未经批准的维护动作或冲突")
     for dep in row["requires"]:
         candidate = locked.get(dep["id"])
+        minimum = dep.get("revision", 1)  # mei 允许精确版本省略最低修订。
         require(
             candidate
             and dep["version"] == "=" + candidate["version"]
-            and candidate["revision"] >= dep["revision"],
+            and type(minimum) is int
+            and 1 <= minimum <= candidate["revision"],
             f"依赖不满足 {dep['id']}",
         )
 
@@ -192,10 +194,10 @@ def inspect(folder, target, pin, *, index_root=None):
     return plan, rows
 
 
-def transition(before, after):
+def transition(before, after, member="text-editor"):
     require(before.keys() == after.keys(), "成员发生增删")
     changed = {name for name in before if before[name] != after[name]}
-    require(changed == {"ghrah", "text-editor"}, "未授权的成员变化")
+    require(member != "ghrah" and changed == {"ghrah", member}, "未授权的成员变化")
     for name in changed:
         a, b = before[name], after[name]
         require(
@@ -224,39 +226,45 @@ def legacy(folder, pin):
     return len(files)
 
 
-def replay(root, policy, target):
-    """在目标机用交付的解释器、mei 与工具链，从两个空库重放原始包。"""
+def replay_release(folder, pin, phase, output):
+    """将一个已经核对过的组合安装到临时空根，复装后核对完整运行计划。"""
     from ghrah_toolchain.distribution_packages import assemble_release
     from mei.application.offline import apply, preview
     from mei.index import Index
     from mei.package_allocation import encode_record
 
+    index = (folder / "index").resolve()
+    Index.load(index).verify()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        options = {"root": work / "device", "root_id": "ghrah", "index": index}
+        choice = preview("add", ["ghrah"], **options)
+        require(choice["compatible"], "独立安装计划不可用")
+        record = apply(
+            "add",
+            ["ghrah"],
+            **options,
+            plan=encode_record(choice["plan"]),
+            operation=phase,
+        )
+        assemble_release(options["root"], "ghrah", output, revision=record["revision"])
+        digest = release.checksum(output / "runtime-plan.json")
+        require(digest == pin, f"重放结果不符 {phase}")
+    return digest
+
+
+def replay(root, policy, target):
+    """在目标机用交付的解释器、mei 与工具链，从两个空库重放原始包。"""
     batches = {}
     checks = {}
     for phase in ("first", "second"):
         folder = root / phase
         pin = policy["plans"][target][phase]
         _, batches[phase] = inspect(folder, target, pin)
-        index = (folder / "index").resolve()
-        Index.load(index).verify()
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp).resolve()
-            options = {"root": work / "device", "root_id": "ghrah", "index": index}
-            choice = preview("add", ["ghrah"], **options)
-            require(choice["compatible"], "独立安装计划不可用")
-            record = apply(
-                "add",
-                ["ghrah"],
-                **options,
-                plan=encode_record(choice["plan"]),
-                operation=phase,
+            checks[phase] = replay_release(
+                folder, pin, phase, Path(tmp).resolve() / "release"
             )
-            output = work / "release"
-            assemble_release(
-                options["root"], "ghrah", output, revision=record["revision"]
-            )
-            checks[phase] = release.checksum(output / "runtime-plan.json")
-            require(checks[phase] == pin, f"重放结果不符 {phase}")
     return {
         "target": target,
         "plans": checks,
