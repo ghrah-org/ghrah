@@ -14,6 +14,7 @@ mei = "main"
 
 # 已移交维护权、尚未进入当前来源锁的主版成员。
 [pending]
+ghrah-service-manager = ["ghrah-service-manager"]
 ghrah-core = ["ghrah-core", "core-ability-web"]
 ghrah-observer = ["ghrah-observer", "ghrah-observer-backend"]
 ghrah-agent = ["ghrah-subject", "subject-project-web"]
