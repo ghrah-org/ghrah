@@ -185,3 +185,29 @@ jobs:
           include-hidden-files: true
           retention-days: 14
           if-no-files-found: error
+
+  cleanup:
+    needs: [linux, windows-native, windows]
+    if: always() && needs.linux.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: 只清理本次运行的两个临时交接归档
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          transfers() {
+            gh api --paginate "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+              jq -r --arg run "$GITHUB_RUN_ID" '.artifacts[] |
+                select(.name | test("^windows-(inputs|runtime)-" + $run + "-[0-9]+$")) | .id'
+          }
+          ids=$(transfers)
+          for id in $ids; do
+            gh api --method DELETE "$api/artifacts/$id"
+          done
+          remaining=$(transfers)
+          test -z "$remaining"
