@@ -58,6 +58,46 @@ class NightlyTests(unittest.TestCase):
         self.assertEqual(record["observations"]["mei"]["state"], "main")
         self.assertEqual(record["observations"]["mei"]["head"], head)
 
+    def test_schedule_is_independent_of_release_tags(self):
+        events = (
+            (build.ROOT / ".github/workflows/nightly.yml")
+            .read_text()
+            .split("permissions:", 1)[0]
+        )
+        self.assertIn("cron: '39 19 * * *'", events)
+        self.assertIn("workflow_dispatch:", events)
+        self.assertNotIn("push:", events)
+        self.assertNotIn("tags:", events)
+
+    def test_only_the_frozen_heads_are_checked_out(self):
+        heads = dict.fromkeys(nightly.inputs()["baseline_sources"], "b" * 40)
+        with (
+            patch.object(build, "output", side_effect=["a" * 40, ""]),
+            patch.object(
+                nightly, "observe", return_value={"head": "b" * 40, "state": "main"}
+            ),
+        ):
+            nightly.freeze()
+        snapshot = self.root / "snapshot.json"
+        with (
+            patch.dict(
+                os.environ,
+                NIGHTLY_SNAPSHOT_SHA256=build.sha(snapshot),
+                NIGHTLY_REPOS="/repos",
+            ),
+            patch.object(sys, "argv", ["nightly", "sources"]),
+            patch.object(nightly.split_build, "sources") as checkout,
+            patch.object(nightly, "observe") as observe,
+        ):
+            nightly.main()
+            self.assertEqual(checkout.call_args.args[1]["sources"], heads)
+            observe.assert_not_called()
+            altered = build.read(self.report)
+            altered["sources"]["mei"] = "c" * 40
+            build.write(self.report, altered)
+            with self.assertRaisesRegex(ValueError, "来源快照"):
+                nightly.main()
+
     def test_main_missing_stops_at_freeze(self):
         with (
             patch.dict(os.environ, NIGHTLY_STEP="freeze"),
@@ -97,10 +137,11 @@ class NightlyTests(unittest.TestCase):
     def test_history_reuses_revision_and_rejects_changed_bytes(self):
         ledger = nightly.history.load_history(None)
         now = datetime.datetime(2026, 12, 27, tzinfo=datetime.UTC)
-        serial = nightly.history.serial(now, ledger)
+        serial = nightly.history.serial(now, ledger, local=True)
         self.assertLessEqual(serial, 2147483647)
+        self.assertNotEqual(serial, nightly.history.serial(now, ledger, local=False))
         first = nightly.history.allocate(ledger, "ghrah", ["a"], serial)
-        next_serial = nightly.history.serial(now, ledger)
+        next_serial = nightly.history.serial(now, ledger, local=True)
         self.assertEqual(
             nightly.history.allocate(ledger, "ghrah", ["a"], next_serial), first
         )
@@ -125,9 +166,7 @@ class NightlyTests(unittest.TestCase):
         with patch.object(
             subprocess, "check_output", side_effect=subprocess.TimeoutExpired("git", 30)
         ):
-            self.assertEqual(
-                nightly.observe("mei", "main", "a" * 40)["state"], "unavailable"
-            )
+            self.assertEqual(nightly.observe("mei", "main")["state"], "unavailable")
 
     def test_attempt_cannot_reuse_previous_receipt(self):
         batch = dict(nightly.inputs(), result="pending")

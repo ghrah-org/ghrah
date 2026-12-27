@@ -11,7 +11,7 @@ NIGHTLY_WHEELS=$(realpath -e "$2")
 mkdir -- "$3"
 out=$(realpath "$3")
 cd "$(dirname "$0")/.."
-state=${NIGHTLY_STATE:-"$PWD/.build/nightly-history"}
+state="$PWD/.build/nightly-history"
 mkdir -p "$state"
 state=$(realpath "$state")
 exec 9>"$state/lock"

@@ -8,13 +8,12 @@ from pathlib import Path
 from scripts.build import TARGET, read, require, sha
 
 
-def serial(now, ledger):
+def serial(now, ledger, *, local):
     # 配方修订上限为有符号 32 位。按秒计数，时钟回退或同秒重跑时避开已用值。
     epoch = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-    value = max(
-        int((now - epoch).total_seconds()),
-        max(ledger["allocations"].values(), default=31) + 1,
-    )
+    # 本地作业共用一份历史，奇数给本机，偶数给托管，避免同秒异地构建撞号。
+    previous = max(ledger["allocations"].values(), default=31)
+    value = 2 * max(int((now - epoch).total_seconds()), previous // 2 + 1) + int(local)
     require(31 < value <= 2147483647, "候选修订超出配方范围")
     return value
 

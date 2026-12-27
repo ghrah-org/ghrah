@@ -59,7 +59,7 @@ def inputs():
     }
 
 
-def observe(repo, branch, locked, local=None):
+def observe(repo, branch, local=None):
     ref = f"refs/heads/{branch}"
     try:
         output = subprocess.check_output(
@@ -83,7 +83,7 @@ def observe(repo, branch, locked, local=None):
     return {
         "ref": ref,
         "head": commit,
-        "state": "locked" if commit == locked else "unselected",
+        "state": "main",
     }
 
 
@@ -106,12 +106,11 @@ def resolve(batch):
         return
     for repo, commit in original.items():
         if "branch" in batch["policy"]:
-            observation = observe(repo, "main", commit, os.getenv("NIGHTLY_REPOS"))
+            observation = observe(repo, "main", os.getenv("NIGHTLY_REPOS"))
             observation["queried_at"] = datetime.datetime.now(datetime.UTC).isoformat()
             batch["observations"][repo] = observation
             build.require("head" in observation, f"无法读取 {repo}/main")
             batch["sources"][repo] = observation["head"]
-            observation["state"] = "main"
         else:
             batch["sources"][repo] = commit
             batch["observations"][repo] = {"state": "r31", "head": commit}
@@ -133,13 +132,16 @@ def freeze():
         .date()
         .isoformat(),
         sources={},
+        revision=None,
         observations={},
         result="pending",
     )
     try:
         batch["history"] = history.load_history(os.getenv("NIGHTLY_PREVIOUS"))
         if batch["attempt"] == "1":
-            batch["serial"] = history.serial(now, batch["history"])
+            batch["serial"] = history.serial(
+                now, batch["history"], local=batch["event"] == "local"
+            )
         resolve(batch)
         for member in build.read(split_build.MEMBERS)["members"]:
             history.remember(batch["history"], member["id"], member)
@@ -271,6 +273,11 @@ def finish(batch, result):
         batch["host_sha256"] = build.sha(bundle / "portable/host.json")
         batch["installer_sha256"] = digest
     if result != "success":
+        contract = BASE / "contract/manifest.json"
+        if contract.exists():
+            batch["contract_differences"] = build.read(contract)[
+                "downstream_differences"
+            ]
         batch["failed_step"] = os.environ.get("NIGHTLY_STEP", "unknown")
     batch["result"] = result
     batch["finished_at"] = datetime.datetime.now(datetime.UTC).isoformat()
@@ -281,11 +288,14 @@ def finish(batch, result):
             file=summary,
         )
         print(
-            f"\n{batch['version']} 修订 {batch['revision']}，只做集成验证。\n",
+            f"\n{batch['version']} · {batch.get('date', '本地')} · "
+            f"修订 {batch['revision'] or '未装配'}，只做集成验证。\n",
             file=summary,
         )
         if result != "success":
             print(f"未通过的步骤 · {batch['failed_step']}\n", file=summary)
+        for path in batch.get("contract_differences") or {}:
+            print(f"- 服务契约不一致 · `{path}`", file=summary)
         for repo, info in batch["observations"].items():
             print(
                 f"- {repo} · {info['state']} · 基线 `{batch['baseline_sources'].get(repo, '—')}`"

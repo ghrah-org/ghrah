@@ -166,6 +166,8 @@ def bootstrap(work, config, tools):
         python,
         "-B",
         manager / "tools/export_service_contract.py",
+        "--out",
+        work / "contract",
         "--mei",
         work / "mei",
         "--toolchain",

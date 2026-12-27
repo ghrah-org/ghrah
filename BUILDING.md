@@ -4,7 +4,9 @@
 
 ## Nightly 复建与拆仓核对
 
-[Linux Nightly](.github/workflows/nightly.yml) 从八个独立 Git 仓的固定提交构建主版。当前组合为 `0.3.0-alpha.1` 修订 31。发行仓持有[来源与配方映射](.github/nightly.toml)、[组合声明](locks/nightly/packages.toml)、[成员锁](locks/nightly/distribution-lock.json)、[运行依赖](locks/nightly/runtime-requirements.txt)和 [48 个 Linux wheel 的摘要](locks/linux-x86_64.sha256)。升级或重跑不得用本次输出自动更新这些基准。
+[Linux Nightly](.github/workflows/nightly.yml) 每次新运行从八个独立仓解析 `main`，在执行组件代码前按完整提交检出并验签。任何一仓无法取源或验签即停止。批次日期按北京时间记录。分支在构建途中前进时，下次新运行才会取到新提交。
+
+[修订 31 的固定输入](locks/nightly/r31.toml)保留给历史复建。发行仓持有[来源与配方映射](.github/nightly.toml)、[组合声明](locks/nightly/packages.toml)、[成员锁](locks/nightly/distribution-lock.json)、[运行依赖](locks/nightly/runtime-requirements.txt)和 [48 个 Linux wheel 的摘要](locks/linux-x86_64.sha256)。升级或重跑不得用本次输出自动更新这些基准。
 
 | 来源 | 本次交付 |
 | --- | --- |
@@ -21,17 +23,33 @@
 bash scripts/simulate-nightly.sh "$REPOS" "$WHEELS" "$OUT"
 ```
 
-- `REPOS` 下按来源锁中的八个仓库名放置本地 Git 仓库或指向它们的链接。命令只从本地读取 Git 对象，不包含任何未提交的改动。无需原源码仓、旧整包、已组装的组件包或远端凭证。
+- `REPOS` 下按上表的八个仓库名放置本地 Git 仓库或指向它们的链接。命令只从本地读取 Git 对象，不包含任何未提交的改动。无需原源码仓、旧整包、已组装的组件包或远端凭证。
 - `WHEELS` 是通过上述摘要核对的第三方 wheel 目录。`OUT` 必须尚不存在。演练从发行仓当前 HEAD 另建干净检出，每次使用新目录。运行期间须能使用本机回环和桌面端口 4112。具备 Linux 用户命名空间时可在仅启用回环的网络环境中执行。
 - 本地和托管均调用[同一作业脚本](.github/actions/nightly/run.sh)。本地使用已有工具和缓存，跳过托管机器的安装、联网预热和附件上传。检查 `$OUT/run.log`、`$OUT/summary.md` 和 `$OUT/checkout/.build/nightly/nightly.json`。同目录的 `candidate/` 保留原始制包回执、索引、运行计划和 Linux 安装器，仅供受控验收。
 
-[构建脚本](scripts/split_build.py)逐仓验签，对十个成员逐个调用所属仓的 mei 配方，检查制包回执中的源码和配方提交，再与成员锁逐包核对。只要有一个提供方缺失、重复、同号异包或依赖无法共同安装，就停止本批。通过后从空根重放索引，编译宿主，在本批工作目录下分配临时空间，验证冷安装、启动、重复安装、重启、桌面更新中断恢复以及[回环模型首聊](tests/verify_nightly_chat.py)。不使用真实模型密钥。
+若要在本机模拟公开主线，先在一个独立的新目录中准备八个只含 `main` 的 Git 镜像，再将它作为 `REPOS`。下列步骤只在准备镜像时联网。要单独复建修订 31，在能取回历史提交的本地仓集合上给演练命令加 `NIGHTLY_MODE=r31`。
+
+```sh
+mkdir "$MIRRORS"
+for repo in mei ghrah-toolchain ghrah-kernel ghrah-service-manager ghrah-core ghrah-observer ghrah-agent ghrah-agentconf-client
+do
+  git clone --bare --single-branch --no-tags --depth=1 --branch main \
+    "https://github.com/ghrah-org/$repo.git" "$MIRRORS/$repo" || exit 1
+done
+bash scripts/simulate-nightly.sh "$MIRRORS" "$WHEELS" "$REMOTE_OUT"
+```
+
+[构建脚本](scripts/split_build.py)逐仓验签，对十个成员逐个调用所属仓的 mei 配方，检查制包回执中的源码和配方提交，再与修订 31 及已验收批次的包身份、归档摘要核对。新修订按本批实际交付生成组合锁，额外工作区资源须在发行仓允许的清单中。只要有一个提供方缺失、重复、同号异包或依赖无法共同安装，就停止本批。通过后从空根重放索引，编译宿主，在本批工作目录下分配临时空间，验证冷安装、启动、重复安装、重启、桌面更新中断恢复以及[回环模型首聊](tests/verify_nightly_chat.py)。不使用真实模型密钥。
 
 ### 启用托管调度前
 
-默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 18:27（北京时间次日 02:27）的调度。运行号和尝试次数共同标识一批。仅上传 `nightly.json`，保留 14 天。不上传安装器或中间包，不更新软件源和下载入口。
+默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 19:39（北京时间次日 03:39）的调度。运行号和尝试次数共同标识一批。仅上传 `nightly.json`，保留 14 天。不上传安装器或中间包，不更新软件源和下载入口。
 
-分支观察结果 `locked` 表示与锁定提交相同，`unselected` 表示分支头未选入，`unavailable` 表示查询失败。三种情况都只构建锁定提交。接收新版时同时复核各仓提交、受影响的包修订及摘要、组合修订和依赖锁。日期标签发布仍使用原三平台构建流程。历史修订 9 可继续用 `python -m scripts.compare_delivery "$out" ghrah-agent "$DELIVERY" "$RECEIPT_SHA256"` 核对独立交付。
+[批次记录](scripts/nightly_history.py)保留已验收的包名、版本、修订与摘要。相同组合复用修订，新组合按距 2026 年元旦 UTC 的秒数分配递增修订，托管取偶数，本地取奇数。此编号仅供内部验收。发行仓同一检出的本地作业通过 `flock` 串行，共用 `.build/nightly-history/latest.json`。不同机器的本地记录互不共享，不要把本地候选直接并入发布源。
+
+托管作业读取上一次成功运行的累计记录，重跑同一运行号时还需下载首次尝试的来源快照。无法取得已有记录、首次快照不完整或来源不符时停止。附件留存期内应归档成功回执，超过留存期后需要先恢复验收记录。要取最新主线请发起新运行。
+
+日期标签发布仍使用原三平台构建流程。历史修订 9 可继续用 `python -m scripts.compare_delivery "$out" ghrah-agent "$DELIVERY" "$RECEIPT_SHA256"` 核对独立交付。
 
 ## 按日期发布
 
