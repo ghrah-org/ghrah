@@ -45,6 +45,10 @@ class ProvenanceTests(unittest.TestCase):
             self.expected[key]["sha256"] = hashlib.sha256(raw).hexdigest()
         return gate.runs(self.folder, self.expected, self.media)
 
+    def test_incomplete_candidate_lock(self):
+        with self.assertRaisesRegex(ValueError, "候选锁缺项"):
+            gate.check_candidate(self.folder, {"files": {}, "plans": {}}, {})
+
     def test_three_distinct_runs(self):
         self.assertEqual(len(self.evaluate()), 3)
 

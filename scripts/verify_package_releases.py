@@ -118,7 +118,7 @@ def ownership(packages):
             paths.add(value.casefold())
 
 
-def inspect(folder, target, pin):
+def inspect(folder, target, pin, *, index_root=None):
     require(target in TARGETS, "未知目标")
     src = folder / "release"
     plan = read(src / "runtime-plan.json", pin)
@@ -141,7 +141,8 @@ def inspect(folder, target, pin):
         "伴随文件与计划不一致",
     )
     locked = unique([(p["id"], p) for p in [profile, *assembly["lock"]["members"]]])
-    index = read(folder / "index/index.json")
+    pool = index_root or folder / "index"
+    index = read(pool / "index.json")
     require(index["kind"] == "package-index" and index["schema"] == 2, "不支持的索引")
     rows = unique([(p["id"], p) for p in index["packages"]])
     require(
@@ -183,7 +184,7 @@ def inspect(folder, target, pin):
             )
         sha = identity["sha256"]
         require(re.fullmatch("[0-9a-f]{64}", sha), "无效归档摘要")
-        file = folder / "index/pool" / (sha + ".ghpkg")
+        file = pool / "pool" / (sha + ".ghpkg")
         require(
             file.stat().st_size == row["size"] and release.checksum(file) == sha,
             f"归档损坏 {name}",
@@ -296,7 +297,107 @@ def history(folder, target, policy, media, identities):
     return matrix
 
 
-def verify(root, policy):
+def check_candidate(root, pins, identities):
+    """核对接收方固定的整包、独立更新和运行计划，复用历史包身份表。"""
+    installers = {
+        "linux-x86_64": "linux-x86_64/ghrah-desktop.run",
+        "windows-x86_64": "windows-x86_64/ghrah-desktop-windows-x86_64.exe",
+    }
+    required = {
+        "candidate.json",
+        "windows-x86_64/candidate.json",
+        "updates/artifacts.json",
+        "locks/linux-x86_64.toml",
+        *installers.values(),
+    }
+    require(
+        pins["files"].keys() == required and pins["plans"].keys() == TARGETS.keys(),
+        "候选锁缺项或含未知目标",
+    )
+    for name, digest in pins["files"].items():
+        file = root / name
+        require(
+            file.resolve(strict=True) == file and release.checksum(file) == digest,
+            f"候选交付文件不符 {name}",
+        )
+    updates = read(
+        root / "updates/artifacts.json", pins["files"]["updates/artifacts.json"]
+    )
+    require(
+        updates["lock_sha256"] == pins["files"]["locks/linux-x86_64.toml"],
+        "独立更新和整包的来源锁不同",
+    )
+    build = read(root / "candidate.json")
+    windows_build = read(root / "windows-x86_64/candidate.json")
+    require(
+        not build["distribution"]["dirty"]
+        and windows_build["source"] == build["profile"]
+        and windows_build["host"]
+        == updates["host_commit"]
+        == build["sources"]["ghrah-monorepo"]
+        and updates["toolchain_commit"] == build["sources"]["ghrah-toolchain"]
+        and updates["mei_commit"] == build["sources"]["mei"],
+        "平台构建或更新来源不同",
+    )
+    plans = {}
+    for target in TARGETS:
+        win = target == "windows-x86_64"
+        platform = root / target if win else root
+        runtime = platform / "runtime"
+        plan, rows = inspect(
+            runtime,
+            target,
+            pins["plans"][target],
+            index_root=platform / "index" if win else None,
+        )
+        receipt = windows_build if win else build
+        installer = installers[target]
+        digest = (
+            receipt["files"][Path(installer).name]
+            if win
+            else receipt["files"][installer]["sha256"]
+        )
+        require(
+            rows["ghrah"]["revision"] == pins["revision"]
+            and plan["assembly"]["profile"] == receipt["profile"]
+            and digest == pins["files"][installer],
+            "候选修订或安装器与回执不符",
+        )
+        remember(identities, rows.values())
+        plans[target] = plan
+        for part in ("base", "host", "launcher"):
+            name = target + "/" + part + (".zip" if win else ".tar.gz")
+            item = updates["packages"][name]
+            file = root / "updates" / name
+            require(
+                file.resolve(strict=True) == file
+                and file.stat().st_size == item["bytes"]
+                and release.checksum(file) == item["sha256"],
+                f"更新包不符 {name}",
+            )
+    linux = plans["linux-x86_64"]
+    windows = plans["windows-x86_64"]
+    require(
+        linux["boot"] == windows["boot"]
+        and linux["packages"].keys() == windows["packages"].keys(),
+        "两平台候选组合不同",
+    )
+    for name, member in linux["packages"].items():
+        other = windows["packages"][name]
+        require(
+            other["package"] == member["package"] | {"target": "windows-x86_64"}
+            and other["files"] == member["files"],
+            f"两平台的候选成员不同 {name}",
+        )
+    return {
+        "files": pins["files"],
+        "updates": updates,
+        "assemblies": {key: p["assembly"]["profile"] for key, p in plans.items()},
+        "distinct_package_identities": len(identities),
+    }
+
+
+def verify(root, policy, candidate=None, pins=None):
     media = read(root / "media/release.json", policy["media"])
     provenance = runs(root / "runs", policy["runs"], media)
     release.verify(release.manifest(media["tag"]), root / "media", media["commit"])
@@ -356,6 +457,10 @@ def verify(root, policy):
             "upgrade_archive_bytes": size,
             **batches,
         }
+    if candidate is not None:
+        result["candidate"] = check_candidate(
+            candidate.resolve(strict=True), pins, identities
+        )
     result["components"] = {
         phase: {
             name: source
@@ -372,7 +477,13 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--policy", type=Path, required=True, help="从受信检出单独提供")
     parser.add_argument("--replay", choices=TARGETS, help="仅重放目标目录内的两个组合")
+    parser.add_argument("--candidate", type=Path, help="附加核对未发布的整包与独立更新")
+    parser.add_argument("--candidate-policy", type=Path, help="接收方单独核验的候选锁")
     args = parser.parse_args()
+    if bool(args.candidate) != bool(args.candidate_policy) or (
+        args.candidate and args.replay
+    ):
+        parser.error("总核对时须同时提供候选和候选锁，不能与单平台重放混用")
     policy = read(args.policy)
     root = args.root.resolve(strict=True)
     require(
@@ -382,5 +493,10 @@ if __name__ == "__main__":
     if args.replay:
         result = replay(root, policy, args.replay)
     else:
-        result = verify(root, policy)
+        result = verify(
+            root,
+            policy,
+            args.candidate,
+            read(args.candidate_policy) if args.candidate else None,
+        )
     print(json.dumps(result, indent=2, ensure_ascii=False))
