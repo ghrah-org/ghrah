@@ -330,6 +330,13 @@ def finish(batch, result):
             "宿主不是本批独立仓构建",
         )
         batch["host_sha256"] = build.sha(bundle / "portable/host.json")
+        if "branch" in batch["policy"]:
+            from scripts import nightly_devkit
+
+            build.require(
+                batch["devkit"] == nightly_devkit.receipt(BASE, batch),
+                "开发引导包在验收期间发生变化",
+            )
         batch["installers_sha256"] = digests
         batch["installer_sizes"] = {
             name: (bundle / name).stat().st_size for name in digests
@@ -371,7 +378,7 @@ def finish(batch, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "step", choices=["freeze", "sources", "packages", "linux", "finish"]
+        "step", choices=["freeze", "sources", "packages", "devkit", "linux", "finish"]
     )
     step = parser.parse_args().step
     if step == "freeze":
@@ -408,6 +415,11 @@ def main():
         )
         batch["revision"] = split_build.packages(BASE, config, wheels, batch["history"])
         batch["verified"] = check(batch, CANDIDATE)
+        build.write(REPORT, batch)
+    elif step == "devkit":
+        from scripts import nightly_devkit
+
+        batch["devkit"] = nightly_devkit.receipt(BASE, batch)
         build.write(REPORT, batch)
     elif step == "linux":
         build.require(batch["verified"] == check(batch, CANDIDATE), "受验批次发生变化")

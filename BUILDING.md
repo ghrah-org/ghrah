@@ -10,7 +10,7 @@
 
 | 来源 | 本次交付 |
 | --- | --- |
-| mei、ghrah-toolchain | 用 uv 从源码制作两个引导 wheel，核对工具链依赖锁和管理器契约，用同批 wheel 制作两个管理包 |
+| mei、ghrah-toolchain | 用 uv 从源码制作两个引导 wheel，核对工具链依赖锁和管理器契约，用同批 wheel 制作两个管理包及主线的 `ghrah-dev.pyz` |
 | ghrah-kernel、ghrah-service-manager | Python 内核、服务管理器 |
 | ghrah-core、ghrah-agent、ghrah-agentconf-client | 各提供一个服务包和一个界面包 |
 | ghrah-observer | Observer 后端、Web 壳、Tauri 宿主源码，以及装配、导出和安装验收入口 |
@@ -54,6 +54,8 @@ py=$(uv python find --offline --system 3.15.2)
 检查 `.build/nightly/windows/windows.json` 中的两平台摘要和 `.build/nightly/candidate/windows-x86_64/` 中的整包。Windows 使用本批独立 Observer 的安装脚本、运行时和宿主。核对十个成员、启动顺序、索引、依赖和宿主来源后才生成双平台回执。原地升级和中文错误提示另用实机验证。
 
 ### 启用托管调度前
+
+先确认 mei 和工具链的签名主线支持[开发引导包](#维护者制作和验收引导包)所需的命令。每次主线 Linux 验收还会生成 `devkit/ghrah-dev.pyz` 和 `devkit/SHA256SUMS`，作为独立 Actions 制品保留 14 天。请按开发工具的公开范围审核这两个文件，即使本次不分发桌面安装器。
 
 默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 19:39（北京时间次日 03:39）的调度。运行号和尝试次数共同标识一批。Linux 作业上传 `nightly.json`，Windows 封装作业上传 `windows.json`，两份回执均保留 14 天。两平台都通过才计作成功。草稿和公开分发默认都关闭，未请求分发时不上传安装器。Nightly 不更新软件源和产品站。
 
@@ -122,6 +124,56 @@ uv run --no-project --offline --python 3.15.2 python scripts/build.py \
 [封装工具](scripts/linux_packages.py)读取 Observer 的 `portable/` 和 `checksums.json`。也可在刚导出的目录上单独运行 `python3 scripts/linux_packages.py 路径 --version 2026.12.28`。日期来自常规构建的 `RELEASE_DATE` 或 Nightly 冻结的北京时间，日期构建和单独封装使用运行计划的主版修订，Nightly 使用本批 Linux 包修订。DEB 和 RPM 共用文件树，Arch 使用同一份 DEB 的数据区。三种包解开后逐文件比较内容、权限和相对链接。发布前须在各目标系统实装、启动、验证升级和卸载重装。正式构建仍需完成许可、签名和来源核对，不能把 Nightly 试验件直接改名发布。
 
 输出中，`runtime/index` 含主版组合和运行成员，`admin` 单独存放两个管理包。`tools` 和 `wheels` 分别提供引导工具和运行依赖。`candidate.json` 记录来源、工具和交付文件摘要。`linux-x86_64/` 下有三种原生包、校验文件、[本地 Arch 配方](packaging/arch/README.md)和供验收使用的程序目录。
+
+## 第一次安装 Linux 开发桌面
+
+从[主线 Nightly](https://github.com/ghrah-org/ghrah/actions/workflows/nightly.yml)的成功运行中查找 `nightly-devkit-linux-运行号-尝试次数`。支持此项的批次会在 Actions 的 Artifacts 下保留 14 天，登录后下载并解压。历史批次没有此项时请使用维护者交付的受信引导包。开发制品与桌面安装器分开保存，公开 Nightly 和日期版的安装器清单不变。
+
+使用受信的开发者引导包 `ghrah-dev.pyz`。宿主需要 Linux x86_64 GNU、Python 3.11 或更新版本、Git、GnuPG、curl 和可用的用户命名空间。当前公开基线的 mei 还需要 Bubblewrap。无需预装 ghrah、mei、Python 3.15、Node、pnpm 或 MXC。首次使用要能访问 GitHub、PyPI、Node 和 npm 的下载服务。以普通用户操作。
+
+把引导包和从可信渠道取得的 `SHA256SUMS` 放在同一目录。以下命令安装默认环境并打开开发桌面。
+
+```sh
+sha256sum -c SHA256SUMS
+python3 -IS ghrah-dev.pyz
+export PATH="$HOME/.local/bin:$PATH"
+ghrah-dev start
+```
+
+如果用户命令目录已经在 PATH 中，可以省略 export。引导器不改写 shell 启动文件，也不替换已有的其他 `ghrah-dev`。桌面安装后初始为停机状态。打开 start 给出的回环地址。首次安装会下载较大的官方 MXC 多平台归档，工具校验后仅解出所需的 Linux 执行器。
+
+例如检出模型与 MCP 设置仓，编辑页面或服务后执行部署。
+
+```sh
+git clone https://github.com/ghrah-org/ghrah-agentconf-client.git
+cd ghrah-agentconf-client
+# 保存源码修改后
+ghrah-dev deploy
+```
+
+这条命令自动识别两个输出，仅发布有变化的成员。运行中的开发桌面会短暂停机再启动，请使用新地址。停机时部署会保持停机。可用 `ghrah-dev status` 查询，用 `ghrah-dev stop` 停机。没有实际改动时重复部署不会分配新修订。
+
+### 目录与恢复
+
+- [引导器](scripts/dev_bootstrap.py)按引导包摘要把独立的工具、Python 和受信发行脚本安装到用户数据目录的 `ghrah/devkits` 下。下载缓存单独放在用户缓存目录的 `ghrah/devkit`。同一个包可重试，已完成的环境不会被重建。更换不同版本引导包时不自动接管旧入口。
+- 工具链调用 `env init --from-github`，使用随包公钥验签发行仓和八个来源仓的主线提交。运行源、管理索引、构建报告、锁定的运行 wheel、独立 mei 和 trial 实例保存在 `ghrah/dev/default`。工具链自身和通过公开主线建出的管理包可以处于不同版本。
+- 联网预热与离线制包分开。按已验签的依赖锁下载并校验 wheel，将 uv 和 pnpm 构建缓存写入 `ghrah/dev-cache/<环境 ID>`，与后续 deploy 共用。新增依赖或清空构建缓存后需重新预热相应依赖。源码部署不要求日用实例或用户的原有缓存。
+
+### 维护者制作和验收引导包
+
+主线构建由 [Nightly 入口](.github/actions/nightly/run.sh)在制包后使用同批的管理工具环境跑测试。[开发包构建程序](scripts/nightly_devkit.py)核对候选回执、发行仓和工具提交，检查 `env init --from-github`、`env deploy` 和开发修订能力。复用 `candidate/tools` 的两个 wheel 和带哈希的依赖清单，避免重复构建。历史 r31 演练保留原有工具，不产出引导包。启用前应先让受信主线包含兼容的 mei 和 ghrah-toolchain，缺少开发命令会中止本次主线验收。
+
+同一尝试的 `nightly-linux-运行号-尝试次数` 中，`nightly.json` 的 `devkit` 字段记录文件名、大小、SHA-256 和三项输入摘要。上传前核对包内原件及外层摘要，在解压目录运行 `jq -er '.devkit.sha256 + "  ghrah-dev.pyz"' nightly.json | sha256sum -c -` 可再核。即使不分发桌面安装器也保留开发制品。安装引导包时会重新验签当前主线，初装基线以环境中的 `sources/project/build-report.json` 为准。
+
+在受信发行仓下使用工具链开发环境中的 Python 3.15.2、platformdirs 4.14.5 和 uv。显式传入包含开发修订与开发环境命令的两个源码根。使用新的输出目录。制包会带入当前工作树，分发前应从审核过的干净检出复建并公布可信摘要。
+
+```sh
+python -IB scripts/make_devkit.py --toolchain "$TOOLCHAIN" --mei "$MEI" --out dist/devkit/ghrah-dev.pyz
+(cd dist/devkit && sha256sum ghrah-dev.pyz > SHA256SUMS)
+python3 -IS tests/verify_dev_bootstrap.py dist/devkit/ghrah-dev.pyz
+```
+
+[验收器](tests/verify_dev_bootstrap.py)使用新的临时 HOME、干净 PATH 和独立的 GitHub 设置仓检出。只有临时源码会被写入测试标记。验证首装、双包换代、接口回读及重复部署，最后停止测试桌面。
 
 ## 维护本地累计软件源
 

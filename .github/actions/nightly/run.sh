@@ -31,8 +31,14 @@ record_result() {
     exit "$exit_code"
 }
 trap record_result EXIT
-export NIGHTLY_STEP=tests
-"$py" -B -m unittest discover -s tests
 nightly_step sources
 nightly_step packages
+# 使用本批安装并校验过的管理工具及其依赖，避免跳过需要 platformdirs 的引导测试。
+export NIGHTLY_STEP=tests
+.build/nightly/env/bin/python -B -m unittest discover -s tests
+if [[ "${NIGHTLY_MODE:-main}" == main ]]; then
+    export NIGHTLY_STEP=devkit
+    .build/nightly/env/bin/python -B -m scripts.nightly_devkit
+    nightly_step devkit
+fi
 nightly_step linux

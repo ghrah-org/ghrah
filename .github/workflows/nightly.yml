@@ -113,7 +113,7 @@ jobs:
           key: ${{ env.SNAPSHOT_KEY }}
           path: .build/first/nightly.json
           fail-on-cache-miss: true
-      - name: 验签八仓、独立制包、组合重放、安装和首聊
+      - name: 验签八仓、独立制包、生成开发引导包、组合重放、安装和首聊
         env:
           EXACT_HIT: ${{ steps.restored.outputs.cache-hit }}
         run: |
@@ -131,6 +131,23 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
+      - name: 核对开发引导包与 Linux 验收回执
+        working-directory: .build/nightly/devkit
+        run: |
+          sha256sum -c SHA256SUMS
+          jq -er '.devkit.sha256 + "  ghrah-dev.pyz"' ../nightly.json | sha256sum -c -
+          python3 -IS ghrah-dev.pyz --help
+      - name: 保留开发者引导包及校验清单
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nightly-devkit-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .build/nightly/devkit/ghrah-dev.pyz
+            .build/nightly/devkit/SHA256SUMS
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
       - name: 从同批独立仓和验收成员准备 Windows 输入
         id: prepare
         env:
