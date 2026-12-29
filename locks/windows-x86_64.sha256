@@ -52,6 +52,7 @@ c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309  tool-deps/attr
 d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce  tool-deps/jsonschema-4.26.0-py3-none-any.whl
 98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe  tool-deps/jsonschema_specifications-2025.9.1-py3-none-any.whl
 d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c  tool-deps/packaging-26.3-py3-none-any.whl
+8e778c6fa421516f4d3369449f8df3b0e1b72c0e0005fe88e3ec772d0a14e750  tool-deps/platformdirs-4.14.5-py3-none-any.whl
 eb7e81434c8d223ec4a219b5fc1c47d0417b12be7ea866e24fb5ad6e84b3d988  tool-deps/psutil-7.2.2-cp37-abi3-win_amd64.whl
 653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc  tool-deps/pydantic-2.14.4-py3-none-any.whl
 0d4edc3350e21e0ef773ef9395227ca072832f05e484cadcf4d8663b63a231c0  tool-deps/pydantic_core-2.50.5-cp315-cp315-win_amd64.whl
