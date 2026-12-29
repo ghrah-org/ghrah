@@ -6,6 +6,7 @@ import platform
 import shutil
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 from scripts import build, windows
@@ -19,6 +20,42 @@ REQUIREMENTS = LAYOUT.with_name("runtime-requirements.txt")
 BASELINE = LAYOUT.with_name("r31.toml")
 LOCKS = (LOCK, BASELINE, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS, windows.WHEELS)
 ADMIN = {"mei", "ghrah-toolchain"}
+
+
+def grant_personal_skill(work, config):
+    """只对本批具备助手文件入口的组合增加服务间授权，历史重建保持原布局。"""
+    if config.get("personal_skill_import") is not True:
+        return
+
+    def actions(package, service, scheme):
+        root = work / "parts" / package / "packages" / package / "data"
+        definition = tomllib.loads((root / "services" / f"{service}.toml").read_text())
+        require(definition["id"] == service, "候选服务身份不符")
+        return set(definition["schemes"][scheme]["actions"])
+
+    if "personal_chat_files" not in actions("ghrah-subject", "subject", "project"):
+        return
+    imports = ["import_begin", "import_append", "import_finish", "import_abort"]
+    require(
+        set(imports) <= actions("ghrah-core", "core-abilities", "ability"),
+        "默认助手缺少 Core 的完整 Skill 导入能力",
+    )
+    layout = work / "selection" / LAYOUT.name
+    original = layout.read_text()
+    access = tomllib.loads(original)["access"]
+    granted = {
+        action
+        for rule in access
+        if rule["subject"] == "subject" and rule["resource"] == "core-abilities"
+        for action in rule["actions"]
+    }
+    missing = [action for action in imports if action not in granted]
+    if missing:
+        layout.write_text(
+            original + '\n[[access]]\nsubject = "subject"\nresource = "core-abilities"\n'
+            f"actions = {json.dumps(missing)}\n"
+            'reason = "默认助手导入随包会议 Skill"\n'
+        )
 
 
 def validate(config):
@@ -261,6 +298,7 @@ def packages(work, config, wheels, ledger):
     selection.mkdir()
     shutil.copyfile(LAYOUT, selection / LAYOUT.name)
     write(selection / "origin.json", {"target": TARGET, "sources": config["sources"]})
+    grant_personal_skill(work, config)
     revisions = history.admin_revisions(work, config, ledger)
     write(work / "admin.json", revisions)
     run(python, "-I", "-B", ROOT / "scripts/package_tools.py", work, LOCK)

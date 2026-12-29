@@ -1,6 +1,8 @@
 # 每次新运行从各独立仓解析主线。修订 31 仅用于复建和已知归档对照。
 branch = "main"
 optional_workspace_members = ["fs/0.4.0/ability.yaml"]
+# 仅给发布默认助手文件入口的 Subject 导入随包会议 Skill，不向模型发布导入操作。
+personal_skill_import = true
 
 # 仓库名 → 包名 → 仓内配方入口。路径相对于该仓的检出根。
 [recipes.ghrah-kernel]

@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+"""复核默认助手服务间权限及历史组合的原样重放。"""
+
+import os
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts import nightly, split_build
+
+IMPORTS = {"import_begin", "import_append", "import_finish", "import_abort"}
+
+
+class PersonalSkillTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.layout = self.work / "selection/packages.toml"
+        self.layout.parent.mkdir()
+        self.original = split_build.LAYOUT.read_bytes()
+        self.layout.write_bytes(self.original)
+        self.config = nightly.selection()["policy"]
+
+    def service(self, package, service, scheme, actions):
+        dest = self.work / "parts" / package / "packages" / package / "data/services"
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / f"{service}.toml").write_text(
+            f'id = "{service}"\n[schemes.{scheme}]\nactions = {sorted(actions)!r}\n'
+        )
+
+    def test_r31_and_pre_chat_layout_are_unchanged(self):
+        with patch.dict(os.environ, NIGHTLY_MODE="r31", GITHUB_EVENT_NAME="local"):
+            split_build.grant_personal_skill(self.work, nightly.selection()["policy"])
+        self.assertEqual(self.layout.read_bytes(), self.original)
+        self.service("ghrah-subject", "subject", "project", ["room_chat_read"])
+        split_build.grant_personal_skill(self.work, self.config)
+        self.assertEqual(self.layout.read_bytes(), self.original)
+
+    def test_require_complete_import_and_limit_it_to_subject(self):
+        self.service("ghrah-subject", "subject", "project", ["personal_chat_files"])
+        self.service("ghrah-core", "core-abilities", "ability", IMPORTS - {"import_abort"})
+        with self.assertRaisesRegex(ValueError, "完整 Skill"):
+            split_build.grant_personal_skill(self.work, self.config)
+        self.assertEqual(self.layout.read_bytes(), self.original)
+        self.service("ghrah-core", "core-abilities", "ability", IMPORTS | {"ability_grant"})
+        for _ in range(2):
+            split_build.grant_personal_skill(self.work, self.config)
+        layout = tomllib.loads(self.layout.read_text())
+        grant = layout["access"].pop()
+        self.assertEqual((grant["subject"], grant["resource"]), ("subject", "core-abilities"))
+        self.assertCountEqual(grant["actions"], IMPORTS)
+        self.assertEqual(layout, tomllib.loads(self.original.decode()))
