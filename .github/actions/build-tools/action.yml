@@ -1,5 +1,5 @@
 name: Linux 组件构建工具
-description: 安装 Node、Bubblewrap 和校验后的 pnpm
+description: 安装 Node、Bubblewrap 和校验后的 MXC 与 pnpm
 runs:
   using: composite
   steps:
@@ -18,6 +18,17 @@ runs:
             'profile ghrah-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo apparmor_parser -r
           bwrap --unshare-net --ro-bind / / true
         fi
+    - name: 校验并安装 Linux x64 的 MXC 执行器
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 https://github.com/microsoft/mxc/releases/download/v1.3.0/mxc-release-binaries.zip -o mxc.zip
+        echo '229db137ec54987938974f287680d406e8e0e76633141b220847ee4e1961c596  mxc.zip' | sha256sum -c -
+        python3 -I -c 'from zipfile import ZipFile; ZipFile("mxc.zip").extract("x64/lxc-exec", "mxc")'
+        echo '58f9477814526f002e99da1c3b6a4acd0b76305532c7ae4d8354fdcda9ad8ac8  mxc/x64/lxc-exec' | sha256sum -c -
+        chmod +x mxc/x64/lxc-exec
+        echo "$RUNNER_TEMP/mxc/x64" >> "$GITHUB_PATH"
     - name: 校验并安装 pnpm
       shell: bash
       run: |
