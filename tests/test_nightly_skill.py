@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""复核默认助手服务间权限及历史组合的原样重放。"""
+"""复核默认助手的 Skill、目录选择授权与历史组合重放。"""
 
 import os
 import tempfile
@@ -53,3 +53,55 @@ class PersonalSkillTests(unittest.TestCase):
         self.assertEqual((grant["subject"], grant["resource"]), ("subject", "core-abilities"))
         self.assertCountEqual(grant["actions"], IMPORTS)
         self.assertEqual(layout, tomllib.loads(self.original.decode()))
+
+    def test_directory_picker_requires_current_policy_and_workspace_actions(self):
+        with patch.dict(os.environ, NIGHTLY_MODE="r31", GITHUB_EVENT_NAME="local"):
+            split_build.grant_directory_picker(self.work, nightly.selection()["policy"])
+        for action in (
+            "room_chat_read",
+            "personal_chat_switch",
+            "personal_chat_workspaces",
+        ):
+            self.service("ghrah-subject", "subject", "project", [action])
+            split_build.grant_directory_picker(self.work, self.config)
+            self.assertEqual(self.layout.read_bytes(), self.original)
+
+    def test_directory_picker_is_limited_to_subject_and_preserves_skill_grant(self):
+        self.service(
+            "ghrah-subject",
+            "subject",
+            "project",
+            [
+                "personal_chat_files",
+                "personal_chat_switch",
+                "personal_chat_workspaces",
+            ],
+        )
+        self.service("ghrah-core", "core-abilities", "ability", IMPORTS)
+        split_build.grant_personal_skill(self.work, self.config)
+        expected = tomllib.loads(self.layout.read_text())
+        expected["settings"]["observer"]["desktop_directory_pickers"] = ["subject"]
+        split_build.grant_directory_picker(self.work, self.config)
+        self.assertEqual(tomllib.loads(self.layout.read_text()), expected)
+        applied = self.layout.read_bytes()
+        split_build.grant_directory_picker(self.work, self.config)
+        self.assertEqual(self.layout.read_bytes(), applied)
+
+    def test_directory_picker_does_not_overwrite_explicit_policy(self):
+        self.service(
+            "ghrah-subject",
+            "subject",
+            "project",
+            [
+                "personal_chat_switch",
+                "personal_chat_workspaces",
+            ],
+        )
+        original = self.original.replace(
+            b"[settings.observer]",
+            b"[settings.observer]\ndesktop_directory_pickers = []",
+        )
+        self.layout.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "目录选择声明"):
+            split_build.grant_directory_picker(self.work, self.config)
+        self.assertEqual(self.layout.read_bytes(), original)
