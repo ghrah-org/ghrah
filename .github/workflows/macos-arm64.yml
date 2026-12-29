@@ -1,0 +1,78 @@
+name: macOS · Apple Silicon 构建与验收
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/macos-arm64, main]
+    paths:
+      - .github/workflows/macos-arm64.yml
+      - locks/darwin-arm64.*
+      - packaging/macos/**
+      - scripts/macos_arm64.py
+      - tests/*macos*.py
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  MACOSX_DEPLOYMENT_TARGET: '12.0'
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: '0.13.13'
+          enable-cache: false
+      - name: 验签并原生装配十个成员
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export GNUPGHOME="$(mktemp -d)"
+          command -v gpg || brew install gnupg
+          gpg --batch --no-autostart --import .github/release/sources.asc
+          uv python install --no-bin 3.15.2
+          py=$(uv python find --managed-python 3.15.2)
+          echo "PY=$py" >> "$GITHUB_ENV"
+          "$py" -B -m scripts.macos_arm64 prepare
+      - name: 预检离线安装、实例启动与重开
+        run: '"$PY" -IB tests/verify_macos_arm64.py runtime'
+      - name: 编译 ARM64 宿主并临时签名
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          (cd .build/mac/ghrah-observer/ghrah-observer-tauri && cargo build --release --locked)
+          "$PY" -B -m scripts.macos_arm64 bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-arm64-candidate
+          path: .build/mac/out/
+          if-no-files-found: error
+          retention-days: 7
+
+  acceptance:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-arm64-candidate
+          path: candidate
+      - name: 从 ZIP 独立验收签名、WebView、离线首装、首聊和重启
+        run: |
+          test "$(uname -m)" = arm64
+          python3 -IB tests/verify_macos_arm64.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-arm64-acceptance
+          path: acceptance.json
+          if-no-files-found: error
+          retention-days: 7

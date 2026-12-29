@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+[ "$#" -eq 4 ] && [ "$1 $2 $3 $4" = 'distro status desktop --json' ] || exit 64
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+exec "$root/bin/python" -IB "$root/runtime.py" status

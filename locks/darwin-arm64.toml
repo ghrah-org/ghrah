@@ -1,0 +1,23 @@
+# 仅复用已发布组合中无脚本的可移植成员。工具与宿主从独立仓的签名提交生成。
+tag = "nightly-2026.12.29.9"
+asset = "ghrah-desktop_2026.12.29-62563262_amd64.deb"
+sha256 = "0bf83a4c80fe25b3342251636ff5d72f5acf7660b01a2e65f7171fae04a4c4de"
+plan_sha256 = "d31bdedfe9cb0ed90d3b2466f0325d3c7bf6adb7f972d2304a0e25455f1fd9da"
+python = "3.15.2"
+uv = "0.13.13"
+
+[sources]
+mei = "0183f34c9850f8c720a41833055440a03f1f9626"
+ghrah-toolchain = "65abb0374a718152c3c1ec2f20b464c2a14a5f00"
+ghrah-observer = "17146d9bfe38ec5d71cded71f1b44169199d0fbf"
+
+[upstream]
+ghrah = "108b5539de9f0e4d537ca59323c0812972df224a"
+ghrah-agent = "2b4ae566f693777f55ceb3479f77d68e416effa5"
+ghrah-agentconf-client = "aee791fc257b041846f29d2d26623936c64614ac"
+ghrah-core = "7af666ffcb85423dbffc72aa21b7c7acfd694504"
+ghrah-kernel = "66ac8bf9dabc796a4ad1bc08a4cdeaea23e5d50e"
+ghrah-observer = "17146d9bfe38ec5d71cded71f1b44169199d0fbf"
+ghrah-service-manager = "0361e8b0440a48b26733260e02220c4b4e97e13c"
+ghrah-toolchain = "65abb0374a718152c3c1ec2f20b464c2a14a5f00"
+mei = "841623ca8af8628eef53eedab9744779d085d8a1"
