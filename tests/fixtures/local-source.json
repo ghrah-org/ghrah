@@ -1,4 +1,12 @@
 {
+  "desktop-base": {
+    "index_sha256": "6f0a7fc38cf0b35aa21dc2d6554e11cc05dbcbbcfeae407d54e200817547e703",
+    "plan_sha256": "debb7673ceeebc463c36c4fa1f191c08fda3abe18829f56de4f19b8c5c86ebf0"
+  },
+  "desktop-editor-base": {
+    "index_sha256": "ad9d2225165878688591dd6942613634732540705dceff868b369392aa4c75a8",
+    "plan_sha256": "0a88226e793bddb861de47f274519b88e0c77ea7a78821e79b096e5f4e989a4b"
+  },
   "editor-21": {
     "index_sha256": "2a5c5f9340bde233fc1c4fd20c3993a1fb1d3da9f185cbe0ca4133e4bb92d205",
     "plan_sha256": "1d01242c8b13e4c10d726fcd248818f04c197144251003d4c8c6a9def59313ff"
@@ -22,5 +30,20 @@
   "agentconf-combined": {
     "index_sha256": "b97467c73cf4759265603c64c6c8c20e77379067a713759fdcfd08c86d29e08f",
     "plan_sha256": "4e3e599197666328f474586ddc6dbcfd29a889abdcc08f0f31a495d3e45178a7"
+  },
+  "desktop-editor": {
+    "index_sha256": "ea64f2a7e472cfe3538c9a39aa595e955139e35e5e2185a0492bf38b74137235",
+    "plan_sha256": "ccea1fa1457e25c591b24aedd78eb5cd5a13f9a7adb01b68befc39b7a6d37cf2",
+    "source_sha256": "81bb2d8013b17a1e2854a003ee69fe397193defcec69dc6d7eddf481881c7afe"
+  },
+  "desktop-settings": {
+    "index_sha256": "e4d36fdff560af715512fdf1be6fce2ab017c0baf50c1326f3a15f0ccfb7eb9c",
+    "plan_sha256": "477b07a947d123942574ababfeafd85955347d5b61d9297d65f6bf69d4b8875a",
+    "source_sha256": "196eefe3dfd534eba4a2528fc481eb1d634a1b3f1c6a8b5023d57365662e165c"
+  },
+  "desktop-web": {
+    "index_sha256": "65403766f94eebeadec8c00a576a449b4c50131304037ad7ffe2721188193009",
+    "plan_sha256": "2fe4c4f77b99f912097fb39c0b869ca45d56e15e9b99d727909f920c9aa803cf",
+    "source_sha256": "e77cad8d8da3ea2574059a2294f8e82eb4ead4550a4c01657728656a5f4c0cba"
   }
 }

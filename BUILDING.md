@@ -222,6 +222,38 @@ uv pip check --python "$P"
 
 两次测试各自从全新的用户、包根和实例目录起步。在临时副本上先启用基线历史索引，安装并启动，随后原子启用第二批索引，原介质不变。脚本保留各阶段回执及实例，最后停止测试服务。查看 `verified.json`、`client-fetch.json`、`new-only-fetch.json` 和操作回执。若系统支持非特权用户与网络命名空间，可将每条验收命令分别放入 `unshare --user --map-root-user --net` 创建的独立环境中，先执行 `ip link set lo up`，无需关闭其他桌面。发行仓的单测可另设 `GHRAH_LOCAL_HANDOFF` 指向该交接目录以验证撤回和配置漂移。
 
+### 复验桌面的模型与 MCP 设置升级
+
+带 `inputs/` 的扩展交接包可独立重建三个开发源。先按上一节核对交接目录并创建管理环境。本次原型锁定 Linux Nightly 第 7 批主版修订 62345298，基线来自已核验的发行回执、十个原始成员归档、装配声明和依赖锁。复建组合归档必须命中发行回执中的原摘要，空根复装的运行计划须逐字节等于桌面计划。缺包时停止。其他发行批次不能直接使用这组样本。
+
+| 目录源 | 组合修订 | 变化 | 缓存只有旧代时复制 |
+| --- | --- | --- | --- |
+| `desktop-web` | 62345298 → 62710001 | 设置页 4 → 5，服务仍为 4，手填模型 | 38,808 字节 |
+| `desktop-settings` | 62345298 → 62710002 | 设置页和服务均 4 → 5，支持获取模型 | 64,068 字节 |
+| `desktop-editor` | 62710003 → 62710004 | 在完整桌面成员之外选装编辑器，编辑器 1 → 2 | 9,904 字节 |
+
+每个目录源独立从自己的第一批升级。控制组 `agentconf-web`、`agentconf` 使用更早的设置基线，`editor` 使用编辑器 21、22。不要混合这些源的历史。开发组合仅供隔离试用，不改变 Nightly 成员或正式渠道。
+
+从扩展交接包根目录执行以下命令。浏览器验收另需 Node 26、已安装的 `@playwright/test` 1.64.1 及配套 Chromium，`PW` 指向该模块目录。Chromium 默认读取 Linux 用户的 Playwright 缓存，也可显式设置 `PLAYWRIGHT_BROWSERS_PATH`。运行时首选仅开放回环接口的独立网络。下面的验收入口总是新建目录并停止试验服务，不能将其指向个人实例。
+
+```sh
+"$P" -m tests.build_desktop_samples --inputs "$H/inputs" --out "$WORK/rebuilt"
+"$P" -m tests.verify_local_source_upgrade --handoff "$H" --source desktop-web \
+  --playwright "$PW" --out "$WORK/web"
+"$P" -m tests.verify_local_source_upgrade --handoff "$H" --source desktop-settings \
+  --playwright "$PW" --out "$WORK/settings"
+"$P" -m tests.verify_local_source_upgrade --handoff "$H" --source desktop-editor \
+  --playwright "$PW" --out "$WORK/editor-new"
+```
+
+如本机已安装匹配的整包，可给前两种设置场景加 `--media /opt/ghrah-desktop` 并换一个全新输出目录。脚本会在隔离的 `XDG_DATA_HOME` 中用随包 `runtime.py` 安装及启动旧代，使用交接包工具链换代并确认，再从整包入口重新打开。该场景的回执在输出目录的 `ghrah-observer-desktop/state/`。浏览器访问运行中的 Observer，未启动原生窗口。省略 `--playwright` 只验证运行代和项目，不能证明设置保留。
+
+对照 `browser-baseline.json`、`browser-restored.json`、`browser-candidate.json` 和 `browser-restarted.json`。脚本逐项核对供应商、端点、MCP 身份及服务 ID 和修订，确认认证绑定、脱敏显示和 SDK 中虚构凭据的原值。新版模型发现通过浏览器路由交给候选安装代的服务代码，仅替换上游读取，未调用真实厂商。其余设置请求均走真实 Observer。编辑器场景检查两种换行的格式提示和测试副本原始字节。
+
+**保留桌面专用 HOME。** 该发行版在 `state/home/.agentconf/config.db` 保存模型和 MCP 设置，所有项目共用。切换安装代会沿用它。实例的停机快照只覆盖实例数据目录，没有包含这份配置库。不能依赖实例回退还原之后修改的配置。若设置服务已经启动且旧版读取能力无法确认，工具链会进入 `manual`，按前述恢复步骤核对。
+
+`inputs/updates/` 里的配方回执副本删除了构建机的工具路径，`original_receipt_sha256` 保留原回执摘要。复建器另行固定副本摘要。可在 `src/` 查看两个编辑器修订和新版设置模块的源码，在 `releases/<组合摘要>/origin.json` 查看派生来源。脚本使用已交付的成员归档复建组合，无需重新编译这些组件。
+
 ### 更新项目开发源
 
 在独立的项目源中导入基线。将 `BASE` 设为 `list --json` 中的 `default` 组合包摘要，`REVISION` 取高于该版本所有历史组合的修订。对每个变化的成员提交一组 `--replace`，包括从已提交源码构建的单包配方回执和预先确认的回执摘要。`.ghpkg` 与回执放在同一目录，沿用回执内的原文件名。原声明和运行依赖锁不变。新增成员或更改依赖锁时应重新走发行构建。

@@ -15,6 +15,15 @@ from scripts.build import require, sha
 from scripts.local_batch import SAMPLES
 from scripts.local_source import describe
 
+CASES = {
+    "editor": ("editor-21", "editor-22", 9886),
+    "agentconf": ("agentconf-previous", "agentconf-service", 64070),
+    "agentconf-web": ("agentconf-previous", "agentconf-web", 38808),
+    "desktop-web": ("desktop-base", "desktop-web", 38808),
+    "desktop-settings": ("desktop-base", "desktop-settings", 64068),
+    "desktop-editor": ("desktop-editor-base", "desktop-editor", 9904),
+}
+
 
 def save(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
@@ -71,7 +80,7 @@ class Trial:
             return data if module == "scripts.local_source" else data["data"]
 
     def distro(self, action, *args):
-        return self.run("ghrah_toolchain", "distro", action, "trial", *args)
+        return self.run("ghrah_toolchain", "distro", action, self.instance.name, *args)
 
     def cli(self, *args, **kwargs):
         return self.run("scripts.local_source", *args, **kwargs)
@@ -106,6 +115,9 @@ class Trial:
         shutil.copy2(self.source / "history" / previous / "index.json", pointer)
         require(describe(self.source)["default"] == base["sha256"], "交接源基线不符")
         self.sync("client")
+        self.install_baseline(base)
+
+    def install_baseline(self, base):
         opts = ("add", "ghrah", "--root-id", "ghrah")
         initial = self.run("mei", *opts, "-s")
         plan = self.work / "initial.json"
@@ -158,7 +170,7 @@ class Trial:
             "--source",
             self.source,
             "--instance",
-            "trial",
+            self.instance.name,
             "--profile",
             profile,
             "--out",
@@ -166,7 +178,11 @@ class Trial:
             client=client,
         )
 
-    def verify(self, base, target):
+    def verify(self, base, target, expected_bytes, browser=None):
+        def inspect(stage):
+            if browser:
+                browser(self, stage)
+
         original = self.ready("baseline")
         current = self.instance / "current"
         good = self.instance / "last-good"
@@ -174,6 +190,7 @@ class Trial:
         project = self.project("project-create", request_id="before", name="升级前")[
             "project_id"
         ]
+        inspect("baseline")
         stale = self.work / "stale.json"
         self.prepare(stale, base["sha256"])
 
@@ -201,8 +218,7 @@ class Trial:
         )
         recovery = doc["preview"]["rollback"]
         require(
-            doc["preview"]["changed_archive_bytes"]
-            == {22: 9886, 62556605: 64070}[target["revision"]],
+            doc["preview"]["changed_archive_bytes"] == expected_bytes,
             "变化字节数不符",
         )
         changes = doc["preview"]["changes"]
@@ -272,14 +288,17 @@ class Trial:
                 if recovery == "verify-data":
                     self.ready("compatible")
                     check_data()
+                    inspect("compatible")
                     self.distro("stop")
                 require(
                     update(op, "--recover") == "restored" and current.resolve() == old,
                     "恢复失败",
                 )
                 check_data()
+                inspect("restored")
         self.ready("candidate")
         check_data()
+        inspect("candidate")
         require(
             update("upgrade") == "validating" and good.resolve() == old, "验证前已确认"
         )
@@ -289,7 +308,7 @@ class Trial:
                 "ghrah_toolchain",
                 "distro",
                 "local-update",
-                "trial",
+                self.instance.name,
                 "--operation",
                 "upgrade",
                 "--recover",
@@ -303,12 +322,18 @@ class Trial:
             )
             self.ready("resumed", "--version", current.resolve().name)
             check_data()
+            inspect("resumed")
         require(
             update("upgrade", "--confirm") == "confirmed"
             and good.resolve() == current.resolve(),
             "确认失败",
         )
         apply("upgrade", "confirmed")
+        if browser:
+            self.distro("stop")
+            self.ready("restarted")
+            check_data()
+            inspect("restarted")
         self.cli(
             "apply", "--preview", preview, "--operation", "stale", error="安装代变化"
         )
@@ -326,31 +351,95 @@ class Trial:
         )
 
 
+class BundledTrial(Trial):
+    """用系统随附入口安装基线和重启已确认的候选，所有状态都在新目录下。"""
+
+    def __init__(self, work, handoff, media):
+        work.mkdir()
+        parent = work / "ghrah-observer-desktop"
+        parent.mkdir()
+        super().__init__(parent / "state", handoff)
+        self.instance = self.instance.with_name("desktop")
+        self.media = media
+        self.env.update(
+            XDG_DATA_HOME=str(work),
+            UV_PYTHON_INSTALL_DIR=str(media / "python"),
+            UV_PYTHON_PREFERENCE="only-managed",
+            UV_FIND_LINKS=(media / "wheels").as_uri(),
+        )
+
+    def bundled(self, action):
+        result = subprocess.run(
+            [self.media / "bin/python", "-IB", self.media / "runtime.py", action],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=180,
+        )
+        return json.loads(result.stdout)["data"]
+
+    def install_baseline(self, base):
+        require(
+            sha(self.media / "release/runtime-plan.json") == base["plan_sha256"],
+            "整包与基线不符",
+        )
+        self.record("media-install", self.bundled("install"))
+        require(
+            sha(self.instance / "current/runtime-plan.json") == base["plan_sha256"],
+            "整包安装代不符",
+        )
+
+    def ready(self, name, *args):
+        if name in ("baseline", "restarted"):
+            return self.record(name, self.bundled("open"))
+        return super().ready(name, *args)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--handoff", type=Path, required=True)
-    parser.add_argument("--source", choices=("agentconf", "editor"), required=True)
+    parser.add_argument("--source", choices=CASES, required=True)
+    parser.add_argument(
+        "--playwright",
+        type=Path,
+        help="启用真实界面验收，指定 @playwright/test 模块目录",
+    )
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--media", type=Path, help="使用匹配的 Linux 桌面整包安装基线并重启"
+    )
     args = parser.parse_args()
     handoff = args.handoff.resolve(strict=True)
     source = handoff / args.source
     info = describe(source)
     target, base = info["releases"]
     fixtures = json.loads(SAMPLES.read_bytes())
-    samples = {
-        "agentconf": ("agentconf-previous", "agentconf-service"),
-        "editor": ("editor-21", "editor-22"),
-    }
-    for row, key in zip((base, target), samples[args.source], strict=True):
+    old, new, expected_bytes = CASES[args.source]
+    if "source_sha256" in fixtures[new]:
+        require(
+            info["index_sha256"] == fixtures[new]["source_sha256"], "累计索引与样本不符"
+        )
+    for row, key in zip((base, target), (old, new), strict=True):
         require(
             row["plan_sha256"] == fixtures[key]["plan_sha256"], "运行计划与演练样本不符"
         )
     require(info["default"] == target["sha256"], "交接源需要两代可用组合")
     require(not args.out.resolve().is_relative_to(handoff), "验收目录应在交接目录外")
-    trial = Trial(args.out.resolve(), handoff)
+    browser = None
+    if args.playwright:
+        from tests.desktop_browser import Browser
+
+        browser = Browser(args.playwright.resolve(strict=True), args.source)
+    if args.media:
+        require(old == "desktop-base", "该样本与桌面整包不匹配")
+        trial = BundledTrial(
+            args.out.resolve(), handoff, args.media.resolve(strict=True)
+        )
+    else:
+        trial = Trial(args.out.resolve(), handoff)
     trial.install(source, info)
     try:
-        trial.verify(base, target)
+        trial.verify(base, target, expected_bytes, browser)
     finally:
         trial.distro("stop")
 
