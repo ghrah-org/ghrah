@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -16,10 +17,22 @@ from urllib.request import ProxyHandler, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_linux import diagnostics
+from verify_macos import libraries
 from verify_nightly_chat import Model, chat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.macos_arm64 import APP, ZIP, TARGET, ROOT, output, read, require, run, sha, write
+from scripts.macos_arm64 import (
+    APP,
+    ROOT,
+    TARGET,
+    ZIP,
+    output,
+    read,
+    require,
+    run,
+    sha,
+    write,
+)
 
 
 def diagnose(instance, status):
@@ -40,13 +53,13 @@ def diagnose(instance, status):
 
 def exercise(root, home, launcher=None):
     data = root.parent / "data" if launcher else home / "data"
-    env = dict(
-        HOME=str(home),
-        XDG_DATA_HOME=str(data),
-        PATH="/usr/bin:/bin:/usr/sbin:/sbin",
-        LANG="en_US.UTF-8",
-        TMPDIR=os.environ.get("TMPDIR", "/tmp"),
-    )
+    env = {
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(data),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "LANG": "en_US.UTF-8",
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+    }
     instance = data / "ghrah-observer-desktop/state/instances/desktop"
 
     def action(name):
@@ -85,6 +98,27 @@ def exercise(root, home, launcher=None):
 
     if not launcher:
         action("install")
+        # 首装没有上次端口记录。不得接管其他监听者，也不能留下失败会话。
+        plan = read(root / "release/runtime-plan.json")
+        port = plan["services"]["observer"]["settings"]["port"]
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", port))
+            busy.listen()
+            result = subprocess.run(
+                [root / "bin/python", "-IB", root / "runtime.py", "open"],
+                check=False,
+                cwd=home,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            require(
+                result.returncode != 0
+                and f"端口 {port} 已被占用" in result.stderr
+                and action("status")["state"] == "stopped",
+                "端口冲突处理不符",
+            )
     with session() as first:
         require(
             (instance / "current/env/.venv/bin/python")
@@ -128,6 +162,7 @@ def verify(folder, home):
     for exe in (launcher, host):
         require(output("lipo", "-archs", exe) == "arm64", "程序架构不符")
     require(sha(host) == receipt["host"], "宿主摘要不符")
+    libraries(host, "arm64")
     subprocess.run([host, "--verify-webview"], check=True, timeout=45)
     digest = sha(app / "Contents/Resources/runtime.tar.gz")
     require(digest == receipt["runtime"], "运行时摘要不符")
@@ -141,13 +176,13 @@ def verify(folder, home):
     require(sha(root / "release/runtime-plan.json") == receipt["plan"], "安装计划不符")
     write(
         folder.parent / "acceptance.json",
-        dict(
-            archive=receipt["archive"],
-            commit=receipt["commit"],
-            generation=generation,
-            target=TARGET,
-            macos=platform.mac_ver()[0],
-            checks=[
+        {
+            "archive": receipt["archive"],
+            "commit": receipt["commit"],
+            "generation": generation,
+            "target": TARGET,
+            "macos": platform.mac_ver()[0],
+            "checks": [
                 "codesign",
                 "arm64",
                 "webview",
@@ -159,7 +194,7 @@ def verify(folder, home):
                 "restart",
                 "stop",
             ],
-        ),
+        },
     )
 
 

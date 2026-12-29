@@ -205,17 +205,17 @@ def prepare(work, config):
     profile = assemble(work, source)
     write(
         work / "receipt.json",
-        dict(
-            target=TARGET,
-            profile=profile,
-            inputs=config,
-            commit=output("git", "rev-parse", "HEAD"),
-            run=os.getenv("GITHUB_RUN_ID"),
-            attempt=os.getenv("GITHUB_RUN_ATTEMPT"),
-            tools=hashes,
-            wheels=sha(WHEELS),
-            plan=sha(work / "runtime/release/runtime-plan.json"),
-        ),
+        {
+            "target": TARGET,
+            "profile": profile,
+            "inputs": config,
+            "commit": output("git", "rev-parse", "HEAD"),
+            "run": os.getenv("GITHUB_RUN_ID"),
+            "attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
+            "tools": hashes,
+            "wheels": sha(WHEELS),
+            "plan": sha(work / "runtime/release/runtime-plan.json"),
+        },
     )
 
 
@@ -232,17 +232,17 @@ def bundle(work):
     shutil.copy2(tauri / "src-tauri/icons/icon.icns", res)
     shutil.copy2(FILES / "launch.sh", res)
     receipt = read(work / "receipt.json")
-    plist = dict(
-        CFBundleExecutable=launcher.name,
-        CFBundleIdentifier="org.ghrah.desktop.arm64",
-        CFBundleName="ghrah Desktop",
-        CFBundlePackageType="APPL",
-        CFBundleIconFile="icon.icns",
-        CFBundleVersion=str(receipt["profile"]["revision"]),
-        CFBundleShortVersionString="0.3.0",
-        LSMinimumSystemVersion="12.0",
-        NSHighResolutionCapable=True,
-    )
+    plist = {
+        "CFBundleExecutable": launcher.name,
+        "CFBundleIdentifier": "org.ghrah.desktop.arm64",
+        "CFBundleName": "ghrah Desktop",
+        "CFBundlePackageType": "APPL",
+        "CFBundleIconFile": "icon.icns",
+        "CFBundleVersion": str(receipt["profile"]["revision"]),
+        "CFBundleShortVersionString": "0.3.0",
+        "LSMinimumSystemVersion": "12.0",
+        "NSHighResolutionCapable": True,
+    }
     (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
     archive = res / "runtime.tar.gz"
     with tarfile.open(archive, "w:gz", compresslevel=6) as stream:

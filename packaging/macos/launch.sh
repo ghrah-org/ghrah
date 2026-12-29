@@ -21,7 +21,12 @@ finish() {
     result=$?
     if [ -n "$temp" ]; then /bin/rm -rf "$temp"; fi
     if [ "$result" -ne 0 ] && [ "$action" != --verify ]; then
-        /usr/bin/osascript -e 'on run argv' -e 'display alert "ghrah 启动失败" message (item 1 of argv) as critical' -e 'end run' "$base/launch.log" || true
+        detail=$(tail -n 1 "$base/launch.log")
+        case "$detail" in
+            "Observer 端口 "*|"实例启动失败"*|"等待连接时安装代已改变") ;;
+            *) detail="请检查启动日志" ;;
+        esac
+        /usr/bin/osascript -e 'on run argv' -e 'display alert "ghrah 启动失败" message (item 1 of argv) as critical' -e 'end run' "$detail  $base/launch.log" || true
     fi
     exit "$result"
 }

@@ -9,7 +9,7 @@ uv = "0.13.13"
 [sources]
 mei = "0183f34c9850f8c720a41833055440a03f1f9626"
 ghrah-toolchain = "65abb0374a718152c3c1ec2f20b464c2a14a5f00"
-ghrah-observer = "17146d9bfe38ec5d71cded71f1b44169199d0fbf"
+ghrah-observer = "a50abcaec0ec6607d1b27caafb1cfd2ac84f7b07"
 
 [upstream]
 ghrah = "108b5539de9f0e4d537ca59323c0812972df224a"

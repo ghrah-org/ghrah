@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """从已核验的无脚本成员还原声明，使用 mei 生成目标包。"""
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import tomllib
 import hashlib
 import json
 import shutil
 import sys
+import tomllib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import tomlkit
 from ghrah_toolchain.package_release import (
-    verify_release_inputs,
     check_requirements,
+    verify_release_inputs,
     verify_runtime_rules,
 )
 from mei.application.packaging import stage_static
@@ -19,7 +20,6 @@ from mei.archive_writer import write_batch
 from mei.index import build_index
 from mei.package_runtime import verify_packages
 from mei.recipe import load_recipe
-
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.windows import portable, require
@@ -124,11 +124,11 @@ def stage(source, out):
         shutil.copyfile(source / name, out / name)
     (out / "origin.json").write_text(
         json.dumps(
-            dict(
-                target=target,
-                revision=plan["assembly"]["profile"]["revision"],
-                source=plan["source_commit"],
-            )
+            {
+                "target": target,
+                "revision": plan["assembly"]["profile"]["revision"],
+                "source": plan["source_commit"],
+            }
         )
     )
 

@@ -179,6 +179,30 @@ uv run --offline --no-project --python 3.15.2 python -I -B scripts/verify_packag
 
 免重装验收沿用下文的独立实例步骤，清单摘要取自本批接收锁的 `updates/artifacts.json`。先看预览的 `rollback` 字段。只有 `verify-data` 支持在新版本启动后检查兼容性并自动恢复，适合用 `--recover` 验证中断重试。`manual-after-start` 表示启动新版本后可能存在旧版本读不懂的数据。确认前中断时保留两代、快照和现有数据，等待人工复核。不要强制移动指针或用旧安装器覆盖数据。测试窗口需独占图形会话，Linux 的 `TMPDIR` 使用短路径。
 
+## Apple Silicon 离线桌面
+
+[macOS 构建与验收](.github/workflows/macos-arm64.yml) 独立运行。功能分支和主线修改对应平台文件时触发，工作流进入默认分支后也可手动运行。只写 Actions 制品，不修改公开 Nightly 或原双架构宿主。临时签名仅用于开发验收，未做 Developer ID 签名或公证。部署目标为 macOS 12，自动验收以运行回执中的系统版本为准。
+
+- [来源锁](locks/darwin-arm64.toml) 固定已发布批次的 deb 和运行计划摘要。构建只取其中十个无脚本成员的可移植文件，复核规则、文件清单和 wheel 内容。在原生 arm64 机器上按原修订重建目标包，装配并从组合包独立重放。更新批次时同步核对来源提交及[依赖锁](locks/darwin-arm64.sha256)。
+- 工具链、mei 和 Observer 从锁定的独立仓提交验签检出。随包运行环境包括 CPython 3.15.2、uv、工具依赖和离线业务依赖。宿主由锁定的 Cargo 依赖编译。
+- 构建作业先预检运行时，再生成 `macos-arm64-candidate`。第二台机器解压同一 ZIP，检查签名、架构、WebView 加载、安装、十项服务、桌面 HTTP 页面、重复连接、回环模型首聊、停机与重开。验收成功才有 `macos-arm64-acceptance`。以两份 JSON 中相同的提交和 ZIP 摘要标识通过的候选。图形界面的人工操作和跨版本升级另验。
+
+在候选目录中检查并启动。需要 4112 端口空闲。首装会把随包环境展开到用户目录，不依赖开发环境。关窗后可显式停机。
+
+```sh
+shasum -a 256 -c ghrah-desktop-macos-arm64.zip.sha256
+ditto -x -k ghrah-desktop-macos-arm64.zip .
+app="$PWD/ghrah Desktop.app"
+bin="$app/Contents/MacOS/ghrah-desktop"
+codesign --verify --deep --strict "$app"
+"$bin" --verify
+open "$app"
+# 退出窗口后执行
+"$bin" --stop
+```
+
+每个运行时摘要使用独立的 `~/Library/Application Support/org.ghrah.desktop.arm64/<摘要>/`。不接管旧试验数据。排错时先检查该目录的 `launch.log` 和 `data/ghrah-observer-desktop/state/instances/desktop/logs/`。原始日志及 `--status` 输出可能含本机信息或令牌，反馈时请只提供脱敏后的错误和阶段。
+
 ## macOS 双架构独立宿主
 
 试装包 `ghrah-observer-macos-universal.zip` 包含一份同时支持 Apple Silicon 和 Intel 的 `ghrah Observer.app`，最低系统版本为 macOS 12.0。它只包含桌面窗口和本机连接功能，未附带 ghrah 运行环境。试装包使用临时签名，未经 Developer ID 签名或 Apple 公证，系统可能阻止打开。尚未在 Mac 上试用图形界面。

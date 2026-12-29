@@ -16,10 +16,11 @@ permissions:
 env:
   RUSTUP_TOOLCHAIN: '1.99.1'
   MACOSX_DEPLOYMENT_TARGET: '12.0'
+  TAURI_CONFIG: '{"bundle":{"macOS":{"minimumSystemVersion":"12.0"}}}'
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -39,6 +40,7 @@ jobs:
           uv python install --no-bin 3.15.2
           py=$(uv python find --managed-python 3.15.2)
           echo "PY=$py" >> "$GITHUB_ENV"
+          "$py" -B -m unittest tests.test_macos_arm64
           "$py" -B -m scripts.macos_arm64 prepare
       - name: 预检离线安装、实例启动与重开
         run: '"$PY" -IB tests/verify_macos_arm64.py runtime'
@@ -56,7 +58,7 @@ jobs:
 
   acceptance:
     needs: build
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
