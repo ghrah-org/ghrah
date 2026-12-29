@@ -72,9 +72,9 @@ def checkout(source, dest, commit):
     require(not output("git", "status", "--porcelain", cwd=dest), "检出目录不干净")
 
 
-def copy_wheels(source, dest):
+def copy_wheels(source, dest, *, lock=None):
     dest.mkdir()
-    for line in WHEELS.read_text().splitlines():
+    for line in (lock or WHEELS).read_text().splitlines():
         digest, name = line.split()
         path = source / name
         require(

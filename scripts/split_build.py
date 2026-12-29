@@ -6,6 +6,7 @@ import platform
 import shutil
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from scripts import build, windows
@@ -21,7 +22,7 @@ LOCKS = (LOCK, BASELINE, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS, windows.WH
 ADMIN = {"mei", "ghrah-toolchain"}
 
 
-def validate(config):
+def validate(config, *, layout=None, members_lock=None):
     """每个成员必须恰有一份独立仓配方，并在组合锁中有对应的归档。"""
     recipes = config["recipes"]
     require(
@@ -30,11 +31,12 @@ def validate(config):
         and "ghrah-observer" in recipes,
         "源码仓与配方归属不符",
     )
-    members = build.declaration(LAYOUT, config)
+    members = build.declaration(layout or LAYOUT, config)
+    members_lock = members_lock or MEMBERS
     owners = [name for packages in recipes.values() for name in packages]
-    pins = read(MEMBERS)["members"]
+    pins = read(members_lock)["members"]
     require(
-        sha(MEMBERS) == config["members_sha256"]
+        sha(members_lock) == config["members_sha256"]
         and len(owners) == len(members) == len(pins)
         and set(owners) == members == {p["id"] for p in pins}
         and all(p["target"] == TARGET for p in pins),
@@ -204,9 +206,16 @@ def verify_part(dest, name, commit, expected):
         and sha(file) == entry["sha256"],
         f"独立包与已验收摘要不符 {name}",
     )
+    return entry
 
 
-def packages(work, config, wheels, ledger):
+def packages(work, config, wheels, ledger, *, distribution=None):
+    # 本地建源按验签后的发行仓读取全部构建输入，跳过原生宿主。
+    repo_root = distribution or ROOT
+    layout_file = repo_root / LAYOUT.relative_to(ROOT)
+    members_file = repo_root / MEMBERS.relative_to(ROOT)
+    requirements = repo_root / REQUIREMENTS.relative_to(ROOT)
+    wheel_lock = repo_root / build.WHEELS.relative_to(ROOT)
     require(
         platform.python_version() == config["python"]
         and f"{sys.platform}-{platform.machine()}" == TARGET,
@@ -221,11 +230,11 @@ def packages(work, config, wheels, ledger):
     )
     out = work / "candidate"
     out.mkdir()
-    build.copy_wheels(wheels, out / "wheels")
+    build.copy_wheels(wheels, out / "wheels", lock=wheel_lock)
     python = bootstrap(work, config, out / "tools")
     receipts = out / "receipts"
     receipts.mkdir()
-    pins = {p["id"]: p["sha256"] for p in read(MEMBERS)["members"]}
+    pins = {p["id"]: p["sha256"] for p in read(members_file)["members"]}
     wheels = []
     for repo, recipes in config["recipes"].items():
         for name, recipe in recipes.items():
@@ -259,11 +268,18 @@ def packages(work, config, wheels, ledger):
         clean(work / repo, commit)
     selection = work / "selection"
     selection.mkdir()
-    shutil.copyfile(LAYOUT, selection / LAYOUT.name)
+    shutil.copyfile(layout_file, selection / LAYOUT.name)
     write(selection / "origin.json", {"target": TARGET, "sources": config["sources"]})
     revisions = history.admin_revisions(work, config, ledger)
     write(work / "admin.json", revisions)
-    run(python, "-I", "-B", ROOT / "scripts/package_tools.py", work, LOCK)
+    run(
+        python,
+        "-I",
+        "-B",
+        ROOT / "scripts/package_tools.py",
+        work,
+        repo_root / LOCK.relative_to(ROOT),
+    )
     members = build.check_index(selection / "index", set(pins))
     for item in members:
         history.remember(ledger, item["id"], item)
@@ -272,11 +288,11 @@ def packages(work, config, wheels, ledger):
     revision = config["revision"]
     if digests != pins or layout != config["layout_sha256"]:
         revision = history.allocate(
-            ledger, "ghrah", [digests, layout, sha(REQUIREMENTS)], config["serial"]
+            ledger, "ghrah", [digests, layout, sha(requirements)], config["serial"]
         )
     build.lock_dependencies(work, sorted(wheels), out / "wheels")
     require(
-        sha(selection / REQUIREMENTS.name) == sha(REQUIREMENTS), "运行依赖解算与锁不符"
+        sha(selection / REQUIREMENTS.name) == sha(requirements), "运行依赖解算与锁不符"
     )
     run(
         python,
@@ -300,8 +316,12 @@ def packages(work, config, wheels, ledger):
             "revision": revision,
         },
     )
-    for lock in LOCKS:
+    for original in LOCKS:
+        lock = repo_root / original.relative_to(ROOT)
         shutil.copyfile(lock, out / "locks" / lock.name)
+    tools_used = ("uv", "node", "pnpm")
+    if distribution is None:
+        tools_used += ("rustc", "cargo")
     write(
         out / "candidate.json",
         {
@@ -311,14 +331,13 @@ def packages(work, config, wheels, ledger):
                 "profile"
             ],
             "distribution": {
-                "commit": build.output("git", "rev-parse", "HEAD"),
-                "dirty": bool(build.output("git", "status", "--porcelain")),
+                "commit": build.output("git", "rev-parse", "HEAD", cwd=repo_root),
+                "dirty": bool(
+                    build.output("git", "status", "--porcelain", cwd=repo_root)
+                ),
             },
             "sources": config["sources"],
-            "versions": {
-                t: build.output(t, "--version")
-                for t in ("uv", "node", "pnpm", "rustc", "cargo")
-            },
+            "versions": {t: build.output(t, "--version") for t in tools_used},
             "files": {
                 str(p.relative_to(out)): {"sha256": sha(p), "size": p.stat().st_size}
                 for p in out.rglob("*")
@@ -393,9 +412,10 @@ def verify_installation(repo, out, env):
     )
 
 
-def fetch_wheels(lock, wheelhouse):
+def fetch_wheels(lock, wheelhouse, *, workers=1):
     """仅托管机器联网预热。依赖以发行仓文件名和摘要为准。"""
-    for row in lock.read_text().splitlines():
+
+    def fetch(row):
         digest, relative = row.split()
         dest = wheelhouse / relative
         require(dest.resolve().is_relative_to(wheelhouse.resolve()), "依赖路径越界")
@@ -436,9 +456,17 @@ def fetch_wheels(lock, wheelhouse):
         )
         require(sha(dest) == digest, f"wheel 摘要不符 {file}")
 
+    rows = lock.read_text().splitlines()
+    paths = [row.split()[1] for row in rows]
+    require(len(set(paths)) == len(paths), "wheel 锁包含重复路径")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(fetch, rows))
 
-def warm(work):
-    fetch_wheels(build.WHEELS, work / "wheels")
+
+def warm(work, *, wheel_lock=None, desktop=True):
+    fetch_wheels(
+        wheel_lock or build.WHEELS, work / "wheels", workers=1 if desktop else 6
+    )
     env = work / "warm"
     run("uv", "venv", "--python", sys.executable, env)
     for path in sorted(work.glob("*/uv-build-constraints.txt")) + sorted(
@@ -497,4 +525,10 @@ def warm(work):
             "--ignore-scripts",
             cwd=work / folder,
         )
-    run("cargo", "fetch", "--locked", cwd=work / "ghrah-observer/ghrah-observer-tauri")
+    if desktop:
+        run(
+            "cargo",
+            "fetch",
+            "--locked",
+            cwd=work / "ghrah-observer/ghrah-observer-tauri",
+        )
