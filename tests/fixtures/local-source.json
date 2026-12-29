@@ -1,0 +1,26 @@
+{
+  "editor-21": {
+    "index_sha256": "2a5c5f9340bde233fc1c4fd20c3993a1fb1d3da9f185cbe0ca4133e4bb92d205",
+    "plan_sha256": "1d01242c8b13e4c10d726fcd248818f04c197144251003d4c8c6a9def59313ff"
+  },
+  "editor-22": {
+    "index_sha256": "affa5908a798c0fba838ace898ea0c0487474c037927a55aba1a4599613529b3",
+    "plan_sha256": "f9a361743b57a7b533769274ad8e0bdf0f221227308a0d65b7d5d83f919bd2f0"
+  },
+  "agentconf-previous": {
+    "index_sha256": "cf7348c0501eda7055a2255b96d1be8771b0e551d013b0c7179353b5858dd600",
+    "plan_sha256": "b1c787383387c868302335768882512f74d1a2700f7f8c5d8d4ce8d5205c9df2"
+  },
+  "agentconf-web": {
+    "index_sha256": "5da0043ae431ad662c24d9397f3160dc2ad578ac8fe43f73e306e3da3c537069",
+    "plan_sha256": "782f922a39dde27d74f1668aef4f41341febda81291d3737cbcdd7e25c938b2b"
+  },
+  "agentconf-service": {
+    "index_sha256": "6a21e518b790206501ae5fb93a25466adf1e67ec6822da63c773ef73b59dc5cd",
+    "plan_sha256": "bfb6156f8fbc14c0477e78a353a66032590c9e6d8151e64264cde4a0800be2f8"
+  },
+  "agentconf-combined": {
+    "index_sha256": "b97467c73cf4759265603c64c6c8c20e77379067a713759fdcfd08c86d29e08f",
+    "plan_sha256": "4e3e599197666328f474586ddc6dbcfd29a889abdcc08f0f31a495d3e45178a7"
+  }
+}

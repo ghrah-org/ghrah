@@ -123,6 +123,66 @@ uv run --no-project --offline --python 3.15.2 python scripts/build.py \
 
 输出中，`runtime/index` 含主版组合和运行成员，`admin` 单独存放两个管理包。`tools` 和 `wheels` 分别提供引导工具和运行依赖。`candidate.json` 记录来源、工具和交付文件摘要。`linux-x86_64/` 下有三种原生包、校验文件、[本地 Arch 配方](packaging/arch/README.md)和供验收使用的程序目录。
 
+## 维护本地累计软件源
+
+在 Linux x86_64 GNU 的发行仓根目录使用 Python 3.15.2，环境中预装 `mei==0.1.0a4` 和 `ghrah-toolchain==0.3.0a7`。以下命令用同一个解释器运行。本地源接收受信文件，只提供主版运行包。工具、解释器、原生依赖和宿主另行准备。用独立目录分别保存已验收的基线和项目开发源。不要写入旧 ZIP 源或直接修改已发布文件。
+
+### 接收第一批并登记
+
+将 `SOURCE` 设为本机文件系统上的新目录，`BATCH` 指向含 `nightly.json` 和 `candidate/` 的 Linux 主线构建目录。`PIN` 是通过独立途径确认的成功验收回执 `nightly.json` 的完整 SHA-256。需保留 `candidate.json`、`locks/`、`receipts/` 和 `runtime/{index,release}/`。只拿到桌面安装器或仍为 pending 的回执时不能走此入口。
+
+```sh
+python -m scripts.local_source import --source "$SOURCE" --batch "$BATCH" --manifest-sha256 "$PIN"
+python -m scripts.local_source list --source "$SOURCE"
+python -m scripts.local_source list --source "$SOURCE" --json
+```
+
+首次试用可以改用固定样本。[样本表](tests/fixtures/local-source.json)固定单批索引和运行计划的原文摘要。下面的 `GHRAH_EDITOR_BATCHES` 由操作者显式提供，其中 `r21/` 和 `r22/` 各有 `index/` 与 `release/`。在空的测试源执行第一批导入，再用独立管理目录登记一次。
+
+```sh
+python -m scripts.local_source import --source "$SOURCE" --batch "$GHRAH_EDITOR_BATCHES/r21" --sample editor-21
+export MEI_HOME="$(mktemp -d)"
+unset MEI_INDEX MEI_ROOT
+python -m mei source add-directory trial "$SOURCE" --target linux-x86_64-gnu
+python -m mei source use trial
+python -m mei sync trial --select ghrah --json
+python -m scripts.local_source import --source "$SOURCE" --batch "$GHRAH_EDITOR_BATCHES/r22" --sample editor-22
+python -m mei sync trial --select ghrah --json
+python -m mei add ghrah --root-id ghrah -s --json
+```
+
+第二批只取组合和编辑器两个归档，共 9,886 字节，再次同步应为 0。查看 `data.sources.trial.transfer.archive_bytes`。本地目录的网络字节始终为 0。同步不切换实例，最后一条仅预览空根的包选择。
+
+### 更新项目开发源
+
+在独立的项目源中导入基线。将 `BASE` 设为 `list --json` 中的 `default` 组合包摘要，`REVISION` 取高于该版本所有历史组合的修订。对每个变化的成员提交一组 `--replace`，包括从已提交源码构建的单包配方回执和预先确认的回执摘要。`.ghpkg` 与回执放在同一目录，沿用回执内的原文件名。原声明和运行依赖锁不变。新增成员或更改依赖锁时应重新走发行构建。
+
+```sh
+python -m scripts.local_source derive --source "$SOURCE" --base "$BASE" \
+  --revision "$REVISION" --replace "$BUILD_JSON" "$BUILD_SHA256"
+python -m scripts.local_source list --source "$SOURCE" --json
+```
+
+工具会复用没变的原包，重建组合，随后从空根安装整套组合并逐字节复核计划。索引使用固定的真实目录。每次写入都在独立暂存区完成校验，保留只读归档和每批的原始计划，最后替换 `index.json`。单个目录上的写入串行。中断后先用 `list` 确认活动索引，再重试原命令。重复导入相同内容不会追加历史。不能把单批索引直接覆盖到累计源上。
+
+### 撤回与复验
+
+按完整归档摘要撤回。下面示例假定只需同时撤回一个组合和一个成员。可重复传入 `--archive`。若其余组合仍依赖撤回成员，或默认选择会混装，整次操作失败。核对报错和全部仍在使用的组合后再决定如何处理。已撤回记录与原包保留，不能通过重新导入取消撤回。
+
+```sh
+python -m scripts.local_source yank --source "$SOURCE" --reason "$REASON" \
+  --archive "$PROFILE_SHA" --archive "$MEMBER_SHA"
+python -m mei index verify --index "$SOURCE"
+```
+
+交接时复制完整源目录，包括隐藏标识、`pool/`、`releases/` 和 `history/`，在接收端独立核对清单再通过真实路径重新登记。不要复制个人的 `MEI_HOME`。组合包摘要对应 `releases/<摘要>/runtime-plan.json`，同目录的 `origin.json` 保存输入证据。历史样本只用于演练，本地源本身不证明发布者身份。
+
+要运行真实制品回归，显式设置上述 `GHRAH_EDITOR_BATCHES`，并将 `GHRAH_SETTINGS_BATCHES` 指向设有 `previous/runtime/`、`web/runtime/`、`service/runtime/`、`release/` 和 `distribution/.build/nightly/` 的已核验设置模块批次。早期同号冲突样本在其上一级的 `service/runtime/`。未提供归档的测试会标记跳过。
+
+```sh
+python -m unittest discover -s tests -p 'test_local_source.py' -v
+```
+
 ## 校验和安装
 
 只执行来源可信的本地构建。下列命令核对安装器，从空目录复装两个索引，并比较候选与整包内的运行计划。
