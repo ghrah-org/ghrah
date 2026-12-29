@@ -24,7 +24,7 @@ ADMIN = {"mei", "ghrah-toolchain"}
 
 
 def grant_personal_skill(work, config):
-    """只对本批具备助手文件入口的组合增加服务间授权，历史重建保持原布局。"""
+    """只对具备私聊发送和能力成员管理的组合增加服务间授权，历史重建保持原布局。"""
     if config.get("personal_skill_import") is not True:
         return
 
@@ -34,7 +34,12 @@ def grant_personal_skill(work, config):
         require(definition["id"] == service, "候选服务身份不符")
         return set(definition["schemes"][scheme]["actions"])
 
-    if "personal_chat_files" not in actions("ghrah-subject", "subject", "project"):
+    required = {
+        "personal_chat_send",
+        "project_agent_ability_list",
+        "project_agent_ability_update_members",
+    }
+    if not required <= actions("ghrah-subject", "subject", "project"):
         return
     imports = ["import_begin", "import_append", "import_finish", "import_abort"]
     require(

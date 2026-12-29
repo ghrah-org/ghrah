@@ -13,6 +13,13 @@ from scripts import nightly, split_build
 IMPORTS = {"import_begin", "import_append", "import_finish", "import_abort"}
 
 
+PERSONAL = {
+    "personal_chat_send",
+    "project_agent_ability_list",
+    "project_agent_ability_update_members",
+}
+
+
 class PersonalSkillTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -39,8 +46,18 @@ class PersonalSkillTests(unittest.TestCase):
         split_build.grant_personal_skill(self.work, self.config)
         self.assertEqual(self.layout.read_bytes(), self.original)
 
+    def test_files_do_not_authorize_skill_import(self):
+        for action in PERSONAL:
+            with self.subTest(action=action):
+                self.service(
+                    "ghrah-subject", "subject", "project",
+                    (PERSONAL - {action}) | {"personal_chat_files"},
+                )
+                split_build.grant_personal_skill(self.work, self.config)
+                self.assertEqual(self.layout.read_bytes(), self.original)
+
     def test_require_complete_import_and_limit_it_to_subject(self):
-        self.service("ghrah-subject", "subject", "project", ["personal_chat_files"])
+        self.service("ghrah-subject", "subject", "project", PERSONAL)
         self.service("ghrah-core", "core-abilities", "ability", IMPORTS - {"import_abort"})
         with self.assertRaisesRegex(ValueError, "完整 Skill"):
             split_build.grant_personal_skill(self.work, self.config)
