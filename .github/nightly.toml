@@ -1,7 +1,7 @@
 # 每次新运行从各独立仓解析主线。修订 31 仅用于复建和已知归档对照。
 branch = "main"
 optional_workspace_members = ["fs/0.4.0/ability.yaml"]
-# 仅给发布默认助手文件入口的 Subject 导入随包会议 Skill，不向模型发布导入操作。
+# 仅给具备私聊发送和能力成员管理的 Subject 导入随包会议 Skill，不向模型发布导入操作。
 personal_skill_import = true
 # 只向支持会话工作区切换的 Subject 提供目录选择器，读写仍由用户逐次确认。
 personal_directory_picker = true
