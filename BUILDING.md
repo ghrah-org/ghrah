@@ -10,7 +10,7 @@
 
 | 来源 | 本次交付 |
 | --- | --- |
-| mei、ghrah-toolchain | 用 uv 从源码制作两个引导 wheel，核对工具链依赖锁和管理器契约，用同批 wheel 制作两个管理包 |
+| mei、ghrah-toolchain | 用 uv 从源码制作两个引导 wheel，核对工具链依赖锁和管理器契约，用同批 wheel 制作两个管理包及主线的 `ghrah-dev.pyz` |
 | ghrah-kernel、ghrah-service-manager | Python 内核、服务管理器 |
 | ghrah-core、ghrah-agent、ghrah-agentconf-client | 各提供一个服务包和一个界面包 |
 | ghrah-observer | Observer 后端、Web 壳、Tauri 宿主源码，以及装配、导出和安装验收入口 |
@@ -54,6 +54,8 @@ py=$(uv python find --offline --system 3.15.2)
 检查 `.build/nightly/windows/windows.json` 中的两平台摘要和 `.build/nightly/candidate/windows-x86_64/` 中的整包。Windows 使用本批独立 Observer 的安装脚本、运行时和宿主。核对十个成员、启动顺序、索引、依赖和宿主来源后才生成双平台回执。原地升级和中文错误提示另用实机验证。
 
 ### 启用托管调度前
+
+先确认 mei 和工具链的签名主线支持[开发引导包](#维护者制作和验收引导包)所需的命令。每次主线 Linux 验收还会生成 `devkit/ghrah-dev.pyz` 和 `devkit/SHA256SUMS`，作为独立 Actions 制品保留 14 天。请按开发工具的公开范围审核这两个文件，即使本次不分发桌面安装器。
 
 默认关闭托管作业。所有锁定提交和允许公开的元数据需先完成合规核对，并能从 `ghrah-org` 各公开仓按 SHA 取回。将工作流合入发行仓默认分支且把仓库变量 `GHRAH_NIGHTLY_ENABLED` 设为 `true` 后，才在主线接受手动运行及每天 UTC 19:39（北京时间次日 03:39）的调度。运行号和尝试次数共同标识一批。Linux 作业上传 `nightly.json`，Windows 封装作业上传 `windows.json`，两份回执均保留 14 天。两平台都通过才计作成功。草稿和公开分发默认都关闭，未请求分发时不上传安装器。Nightly 不更新软件源和产品站。
 
@@ -123,9 +125,80 @@ uv run --no-project --offline --python 3.15.2 python scripts/build.py \
 
 输出中，`runtime/index` 含主版组合和运行成员，`admin` 单独存放两个管理包。`tools` 和 `wheels` 分别提供引导工具和运行依赖。`candidate.json` 记录来源、工具和交付文件摘要。`linux-x86_64/` 下有三种原生包、校验文件、[本地 Arch 配方](packaging/arch/README.md)和供验收使用的程序目录。
 
+## 第一次安装 Linux 开发桌面
+
+从[主线 Nightly](https://github.com/ghrah-org/ghrah/actions/workflows/nightly.yml)的成功运行中查找 `nightly-devkit-linux-运行号-尝试次数`。支持此项的批次会在 Actions 的 Artifacts 下保留 14 天，登录后下载并解压。历史批次没有此项时请使用维护者交付的受信引导包。开发制品与桌面安装器分开保存，公开 Nightly 和日期版的安装器清单不变。
+
+使用受信的开发者引导包 `ghrah-dev.pyz`。宿主需要 Linux x86_64 GNU、Python 3.11 或更新版本、Git、GnuPG、curl 和可用的用户命名空间。当前公开基线的 mei 还需要 Bubblewrap。无需预装 ghrah、mei、Python 3.15、Node、pnpm 或 MXC。首次使用要能访问 GitHub、PyPI、Node 和 npm 的下载服务。以普通用户操作。
+
+把引导包和从可信渠道取得的 `SHA256SUMS` 放在同一目录。以下命令安装默认环境并打开开发桌面。
+
+```sh
+sha256sum -c SHA256SUMS
+python3 -IS ghrah-dev.pyz
+export PATH="$HOME/.local/bin:$PATH"
+ghrah-dev start
+```
+
+如果用户命令目录已经在 PATH 中，可以省略 export。引导器不改写 shell 启动文件，也不替换已有的其他 `ghrah-dev`。桌面安装后初始为停机状态。打开 start 给出的回环地址。首次安装会下载较大的官方 MXC 多平台归档，工具校验后仅解出所需的 Linux 执行器。
+
+例如检出模型与 MCP 设置仓，编辑页面或服务后执行部署。
+
+```sh
+git clone https://github.com/ghrah-org/ghrah-agentconf-client.git
+cd ghrah-agentconf-client
+# 保存源码修改后
+ghrah-dev deploy
+```
+
+这条命令自动识别两个输出，仅发布有变化的成员。运行中的开发桌面会短暂停机再启动，请使用新地址。停机时部署会保持停机。可用 `ghrah-dev status` 查询，用 `ghrah-dev stop` 停机。没有实际改动时重复部署不会分配新修订。
+
+### 目录与恢复
+
+- [引导器](scripts/dev_bootstrap.py)按引导包摘要把独立的工具、Python 和受信发行脚本安装到用户数据目录的 `ghrah/devkits` 下。下载缓存单独放在用户缓存目录的 `ghrah/devkit`。同一个包可重试，已完成的环境不会被重建。更换不同版本引导包时不自动接管旧入口。
+- 工具链调用 `env init --from-github`，使用随包公钥验签发行仓和八个来源仓的主线提交。运行源、管理索引、构建报告、锁定的运行 wheel、独立 mei 和 trial 实例保存在 `ghrah/dev/default`。工具链自身和通过公开主线建出的管理包可以处于不同版本。
+- 联网预热与离线制包分开。按已验签的依赖锁下载并校验 wheel，将 uv 和 pnpm 构建缓存写入 `ghrah/dev-cache/<环境 ID>`，与后续 deploy 共用。新增依赖或清空构建缓存后需重新预热相应依赖。源码部署不要求日用实例或用户的原有缓存。
+
+### 维护者制作和验收引导包
+
+主线构建由 [Nightly 入口](.github/actions/nightly/run.sh)在制包后使用同批的管理工具环境跑测试。[开发包构建程序](scripts/nightly_devkit.py)核对候选回执、发行仓和工具提交，检查 `env init --from-github`、`env deploy` 和开发修订能力。复用 `candidate/tools` 的两个 wheel 和带哈希的依赖清单，避免重复构建。历史 r31 演练保留原有工具，不产出引导包。启用前应先让受信主线包含兼容的 mei 和 ghrah-toolchain，缺少开发命令会中止本次主线验收。
+
+同一尝试的 `nightly-linux-运行号-尝试次数` 中，`nightly.json` 的 `devkit` 字段记录文件名、大小、SHA-256 和三项输入摘要。上传前核对包内原件及外层摘要，在解压目录运行 `jq -er '.devkit.sha256 + "  ghrah-dev.pyz"' nightly.json | sha256sum -c -` 可再核。即使不分发桌面安装器也保留开发制品。安装引导包时会重新验签当前主线，初装基线以环境中的 `sources/project/build-report.json` 为准。
+
+在受信发行仓下使用工具链开发环境中的 Python 3.15.2、platformdirs 4.14.5 和 uv。显式传入包含开发修订与开发环境命令的两个源码根。使用新的输出目录。制包会带入当前工作树，分发前应从审核过的干净检出复建并公布可信摘要。
+
+```sh
+python -IB scripts/make_devkit.py --toolchain "$TOOLCHAIN" --mei "$MEI" --out dist/devkit/ghrah-dev.pyz
+(cd dist/devkit && sha256sum ghrah-dev.pyz > SHA256SUMS)
+python3 -IS tests/verify_dev_bootstrap.py dist/devkit/ghrah-dev.pyz
+```
+
+[验收器](tests/verify_dev_bootstrap.py)使用新的临时 HOME、干净 PATH 和独立的 GitHub 设置仓检出。只有临时源码会被写入测试标记。验证首装、双包换代、接口回读及重复部署，最后停止测试桌面。
+
 ## 维护本地累计软件源
 
 在 Linux x86_64 GNU 的发行仓根目录使用 Python 3.15.2，环境中预装 `mei==0.1.0a4` 和 `ghrah-toolchain==0.3.0a7`。以下命令用同一个解释器运行。本地源接收受信文件，只提供主版运行包。工具、解释器、原生依赖和宿主另行准备。用独立目录分别保存已验收的基线和项目开发源。不要写入旧 ZIP 源或直接修改已发布文件。
+
+### 从 GitHub 主线直接建源
+
+使用带 `repo create` 的开发版工具链，在受信的发行仓根目录执行。建源程序与公钥取自 `--builder`，发行清单、依赖锁和制包源码取自 GitHub。每个仓库只选择一次 `main`，验签后按对应提交构建。运行环境需有 Git、GnuPG、curl、uv、Node、pnpm 和远端 mei 所需的配方隔离工具。开发版命令和远端制成的管理包可能处于不同提交。
+
+```sh
+export MEI_HOME="$(mktemp -d)"
+unset MEI_ROOT MEI_INDEX
+SOURCE="$MEI_HOME/repos/linux"
+ghrah repo create linux --at "$SOURCE" --builder "$PWD" \
+  --from-github ghrah-org/ghrah --include text-editor --json
+python -m scripts.local_source list --source "$SOURCE"
+mei sync linux --select ghrah --select text-editor
+mei add ghrah -s --index "$SOURCE"
+mei add ghrah text-editor -s --index "$SOURCE"
+mei add mei ghrah-toolchain -s --index "$SOURCE/admin"
+```
+
+只需要主版时，去掉 `--include text-editor` 和消费命令中的编辑器请求。默认按锁获取第三方 wheel 并预热 uv、pnpm。已有预热缓存时可以加 `--wheels "$WHEELS"`，仍会重新拉取九夏源码。主版在空根重放，核对实际选择与组合锁。选装包只进入运行源索引，两个管理包单独放在 `admin/`，不会加入主版依赖。建源不编译原生桌面宿主或安装器，不生成正式 Nightly 成功回执。
+
+新源在目标旁暂存，核验后移入指定路径，登记到当前 `MEI_HOME`。登记失败时保留已完成的目录，可核对 `build-report.json` 后用 `mei source add-directory linux "$SOURCE"` 补登记。已有名称和目录不覆盖。手工源可能保留同一包的多个历史修订，比较覆盖范围时按包 ID 和目标去重，新源的每份归档仍须能独立校验。已有完整批次也可走下文的导入流程。
 
 ### 接收第一批并登记
 
@@ -222,6 +295,20 @@ uv pip check --python "$P"
 
 两次测试各自从全新的用户、包根和实例目录起步。在临时副本上先启用基线历史索引，安装并启动，随后原子启用第二批索引，原介质不变。脚本保留各阶段回执及实例，最后停止测试服务。查看 `verified.json`、`client-fetch.json`、`new-only-fetch.json` 和操作回执。若系统支持非特权用户与网络命名空间，可将每条验收命令分别放入 `unshare --user --map-root-user --net` 创建的独立环境中，先执行 `ip link set lo up`，无需关闭其他桌面。发行仓的单测可另设 `GHRAH_LOCAL_HANDOFF` 指向该交接目录以验证撤回和配置漂移。
 
+### 并行验证日用桌面和开发桌面
+
+在本仓用已安装 `ghrah_toolchain.dev_runtime` 和 mei 的 Python 3.15 运行。准备两个可独立安装的本机目录源、配套离线 wheel 和一个已运行且已初始化模型设置的日用 Observer。确认 `DAILY` 是该实例回执里的回环地址。验收期间请勿编辑日用配置或项目，以便前后比较。
+
+```sh
+"$P" -IB tests/verify_dev_isolation.py --daily-url "$DAILY" \
+  --index "$BASE_SOURCE" --next-index "$NEXT_SOURCE" --wheels "$WHEELS" \
+  --playwright "$PW"
+```
+
+`PW` 为已安装的 `@playwright/test` 模块目录。省略 `--playwright` 可只验证服务与存储，省略 `--next-index` 可跳过换代。脚本只查询日用实例的模型、MCP 和项目列表，浏览器用两个新上下文打开桌面。所有样本写入、停机、换代、快照恢复均限于新建的临时实例。脚本退出后清理试验目录，日用实例由原启动方管理。
+
+开发桌面按同一 mei 快照装配独立的 `ghrah-trial`，包含本机目录保护配置，不能作为发行组合发布。Observer 绑定动态回环端口，每次启动后重新读取地址。工作区挂载关系随项目库恢复，工作区内的用户文件独立保留。验收不执行真实模型请求或远端 MCP 调用。
+
 ### 复验桌面的模型与 MCP 设置升级
 
 带 `inputs/` 的扩展交接包可独立重建三个开发源。先按上一节核对交接目录并创建管理环境。本次原型锁定 Linux Nightly 第 7 批主版修订 62345298，基线来自已核验的发行回执、十个原始成员归档、装配声明和依赖锁。复建组合归档必须命中发行回执中的原摘要，空根复装的运行计划须逐字节等于桌面计划。缺包时停止。其他发行批次不能直接使用这组样本。
@@ -256,7 +343,45 @@ uv pip check --python "$P"
 
 ### 更新项目开发源
 
-在独立的项目源中导入基线。将 `BASE` 设为 `list --json` 中的 `default` 组合包摘要，`REVISION` 取高于该版本所有历史组合的修订。对每个变化的成员提交一组 `--replace`，包括从已提交源码构建的单包配方回执和预先确认的回执摘要。`.ghpkg` 与回执放在同一目录，沿用回执内的原文件名。原声明和运行依赖锁不变。新增成员或更改依赖锁时应重新走发行构建。
+#### 一条命令从工作树派生
+
+已用工具链初始化独立开发桌面时，可在组件仓运行 `ghrah env deploy`。只想发布到该环境的 project 目录源时用 `ghrah env publish`，之后用 `ghrah env update` 升级。加 `--dry-run` 可先检查。试验模式按[同仓配方映射](.github/nightly.toml)选择成员，允许同版本配方提前声明下一正式修订。此时沿用源内正式基线分配开发号，在回执中保留 `recipe_revision`，原配方保持不变。下面的按名源操作仍使用严格基线。
+
+使用支持开发修订的 mei 和工具链，按上文建立并登记独立的项目源。在发行仓根目录设置 `GHRAH_REPO_BUILDER`，也可在命令中传入 `--builder`。设置模块示例使用 `settings` 源。命令通过本机 MXC 离线执行受信源码中的构建动作。默认在 PATH 中查找 `lxc-exec`，也可通过 `--lxc-exec` 指定绝对路径。
+
+```sh
+export GHRAH_REPO_BUILDER="$PWD"
+ghrah repo derive settings --component "$SETTINGS" --package agentconf-settings-web --dry-run
+ghrah repo derive settings --component "$SETTINGS" \
+  --package agentconf-settings-web --package ghrah-agentconf-client --json
+```
+
+- 目标由 `MEI_HOME` 中登记的名称确定。仅支持 Linux x86_64 GNU 上本仓维护的 unstable 目录源。默认基线是活动索引实际选择的组合。可用 `--base` 指定预期父组合完整摘要。源中必须已有该成员，配方的版本、正式修订、目标均须与成员锁相同。
+- 点名的包要属于[同一个组件仓](.github/nightly.toml)，每个入口输出一个包。省略包名时只使用指定的工程根或配方文件，例如 `--component "$SETTINGS/web"`。先核对全部入口，再开始制包。没有自动扫描其他项目。
+- `--dry-run` 只读检查基线和配方，显示拟分配的序号。正式执行时，组合和各成员分别取同版本、正式修订和目标下的历史最大开发序号加一，撤回记录也占号。比较包元数据和文件表摘要时忽略新分配的开发序号。未变成员保持原锁，全部未变时不追加历史。
+- 制包期间不持有源写锁，提交时在写锁内复查原始索引摘要。基线或索引变化时拒绝本次写入，重新预览后再试。新组合经空根重放和完整计划核对后才替换活动索引。不会修改原配方、默认源或已安装实例。
+- JSON 中 `data.profile.sha256` 是组合包摘要，另有 `data.index_sha256` 与 `data.plan_sha256`。将组合包摘要赋给 `PROFILE`，即可用 `ghrah distro local-update trial --from-repo settings --profile-sha256 "$PROFILE" --json` 从本地源预览已装实例。采用候选另加 `--operation "$OP"`。需要同步缓存和单独补件时仍可使用[已有实例升级流程](#从本地源升级已有实例)。
+
+#### 从已有制包回执派生
+
+在独立的项目源中导入基线。将 `BASE` 设为 `list --json` 中的 `default` 组合包完整摘要。以已安装的桌面为基线时，先核对该组合的 `plan_sha256` 与实例 `current/runtime-plan.json` 的 SHA-256。若不同，请使用与该桌面计划匹配的源副本。每个变化的成员给一组 `--replace`，依次传入单包构建回执和预先确认的回执摘要。支持 mei 的 `build.json` 和同级 `archives/` 目录，也支持早期将归档与回执并排存放的交接格式。原声明和运行依赖锁不变。新增成员或更改依赖锁时应重新走发行构建。
+
+**工作树开发组合**需要同时使用支持开发修订的 mei、ghrah-toolchain 和本仓脚本。旧管理工具无法读取开发源和含开发历史的安装库。使用源码联调时，在带有工具链依赖的 Python 3.15 环境里显式指定两仓的 `src` 目录。以下命令在发行仓根目录运行，`SETTINGS` 是设置模块源码根，`WORK` 是源码之外的新输出目录。
+
+```sh
+export PYTHONPATH="$MEI_SRC:$TOOLCHAIN_SRC"
+python -m mei recipe build "$SETTINGS/web" --target linux-x86_64 --development --development-revision 1 --out "$WORK/web"
+python -m mei recipe build "$SETTINGS" --target linux-x86_64 --development --development-revision 1 --out "$WORK/service"
+python -m scripts.local_source derive --source "$SOURCE" --base "$BASE" \
+  --development-revision 1 \
+  --replace "$WORK/web/build.json" "$WEB_SHA256" \
+  --replace "$WORK/service/build.json" "$SERVICE_SHA256" --json
+python -m scripts.local_source list --source "$SOURCE" --json
+```
+
+`WEB_SHA256` 和 `SERVICE_SHA256` 分别取两份 `build.json` 的摘要，可在制包时加 `--json` 读取 `data.build.receipt_sha256`。派生时 `--development-revision N` 沿用基线组合的版本与正式修订。序号由调用方指定，范围为 1 至 2147483647。下一轮使用新组合的摘要作为 `BASE`，给组合及改动的成员分别选择递增序号。只替换一个成员时只传一组 `--replace`，例如组合 `r7-dev.2` 可以同时锁定页面 `r5-dev.2` 和服务 `r5-dev.1`。工作树快照必须带开发序号。原包摘要、包记录和回执中的序号须一致。
+
+**提交构建**沿用 `--revision`，`REVISION` 取高于该版本所有历史组合的正式修订。两种组合修订参数互斥。正式组合不能保留开发成员。从开发组合切到下一正式修订时，要为所有开发成员提供可升级的正式包。
 
 ```sh
 python -m scripts.local_source derive --source "$SOURCE" --base "$BASE" \
@@ -264,7 +389,7 @@ python -m scripts.local_source derive --source "$SOURCE" --base "$BASE" \
 python -m scripts.local_source list --source "$SOURCE" --json
 ```
 
-工具会复用没变的原包，重建组合，随后从空根安装整套组合并逐字节复核计划。索引使用固定的真实目录。每次写入都在独立暂存区完成校验，保留只读归档和每批的原始计划，最后替换 `index.json`。单个目录上的写入串行。中断后先用 `list` 确认活动索引，再重试原命令。重复导入相同内容不会追加历史。不能把单批索引直接覆盖到累计源上。
+工具会复用没变的原包，重建组合，随后从空根安装整套组合并逐字节复核计划。索引使用固定的真实目录。每次写入都在独立暂存区完成校验，保留只读归档和每批的原始计划，最后替换 `index.json`。单个目录上的写入串行。中断后先用 `list` 确认活动索引，再重试原命令。重复导入相同内容不会追加历史。不能把单批索引直接覆盖到累计源上。派生成功后，按[已有实例升级](#从本地源升级已有实例)预览和确认换代。
 
 ### 撤回与复验
 

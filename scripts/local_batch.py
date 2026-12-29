@@ -3,6 +3,7 @@
 
 import re
 import shutil
+from hashlib import sha256
 from pathlib import Path
 
 from ghrah_toolchain.distribution_packages import assemble_release, pack_release
@@ -11,6 +12,7 @@ from mei.channel import check_target
 from mei.entity.selection import release
 from mei.index import Index, build_index
 from mei.package_allocation import encode_record
+from mei.package_contract import IDENTITY, PackageRecord
 
 from scripts import split_build
 from scripts.build import ROOT, TARGET, require, sha, write
@@ -26,6 +28,14 @@ DOCUMENTS = (
     "runtime-requirements.txt",
     "packages.toml",
 )
+
+
+def revision_text(row):
+    if "development_revision" not in row:
+        return str(row["revision"])
+    from mei.entity.revision import revision_text as display
+
+    return display(row)
 
 
 def directory(path):
@@ -153,6 +163,11 @@ def receive(folder, work, sample, pin):
     else:
         folder, index_pin, plan_pin, evidence = nightly(folder, pin)
 
+    return receive_runtime(folder, work, index_pin, plan_pin, evidence)
+
+
+def receive_runtime(folder, work, index_pin, plan_pin, evidence):
+    """使用调用方验收的索引和运行计划，在独立目录复验本批原包。"""
     # 只在独立副本上解析、校验和重放。归档路径由已解析的摘要重建。
     batch = work / "batch"
     pool = batch / "index/pool"
@@ -222,10 +237,52 @@ def install(index, root, names):
     return result["revision"]
 
 
-def derive(source, base, revision, replacements, work):
-    """只替换指定的已提交成员。保留基线声明和依赖锁，生成新组合后走相同验收。"""
+def development_receipt(record, name, expected):
+    """工作树回执只进入开发组合，保留源码及配方快照摘要。"""
+    from mei.entity.revision import check_development_revision
+    from mei.inputs import input_digest
+
+    number = record.get("development_revision")
+    check_development_revision(number)
+    sources = record["sources"]
+    require(
+        record["kind"] == "recipe-build"
+        and record["schema"] == 1
+        and record["target"] == TARGET
+        and record["offline"] is True
+        and {"main", "recipe"} <= sources.keys()
+        and all(
+            input_digest(s["files"]) == digest(s["sha256"]) for s in sources.values()
+        ),
+        f"开发配方来源或快照摘要不符 {name}",
+    )
+    return {
+        "source_mode": "development",
+        "development_revision": number,
+        "commit": sources["main"]["commit"],
+        "sources": {k: s["sha256"] for k, s in sources.items()},
+        "tools": {k: digest(t["sha256"]) for k, t in record["tools"].items()},
+        "archive_sha256": expected,
+    }
+
+
+def derive(source, base, revision, replacements, work, *, development_revision=None):
+    """从已锁组合替换指定成员。组合序号与成员各自的开发序号相互独立。"""
     docs = source / "releases" / base
     assembly = read(docs / PLAN)["assembly"]
+    require(
+        (revision is None) != (development_revision is None), "只能选择一种组合修订"
+    )
+    if development_revision is not None:
+        require("development_revision" in IDENTITY, "当前 mei 不支持开发修订")
+        from mei.entity.revision import check_development_revision
+
+        check_development_revision(development_revision)
+        revision = assembly["profile"]["revision"]
+        require(
+            development_revision > assembly["profile"].get("development_revision", 0),
+            "组合开发序号必须递增",
+        )
     pins = {p["id"]: p for p in assembly["lock"]["members"]}
     paths = {k: source / "pool" / (p["sha256"] + ".ghpkg") for k, p in pins.items()}
     records = {}
@@ -236,9 +293,27 @@ def derive(source, base, revision, replacements, work):
         name, entry = next(iter(record["archives"].items()))
         require(name in pins and name not in records, f"重复或非基线成员 {name}")
         require(Path(entry["file"]).name == entry["file"], "归档路径越界")
-        item = receipt(record, name, digest(entry["sha256"]))
+        expected = digest(entry["sha256"])
+        if record["source_mode"] == "development":
+            require(development_revision is not None, "工作树开发包需要开发组合")
+            item = development_receipt(record, name, expected)
+        else:
+            require("development_revision" not in record, "提交回执不能声明开发修订")
+            item = receipt(record, name, expected)
         dest = work / (name + ".ghpkg")
-        copy_file(path.parent / entry["file"], dest, item["archive_sha256"])
+        # 原生构建输出归档在 archives/，早期交接目录把归档与回执并排存放。
+        parent = path.parent
+        if (parent / "archives").exists():
+            parent = directory(parent / "archives")
+        copy_file(parent / entry["file"], dest, expected)
+        package = PackageRecord(dest.read_bytes()).metadata()
+        require(
+            package["id"] == name
+            and package.get("development_revision") == item.get("development_revision")
+            and dest.stat().st_size == entry["size"]
+            and sha256(encode_record(package)).hexdigest() == record["packages"][name],
+            f"成员身份、开发修订或包记录与回执不符 {name}",
+        )
         records[name] = dict(item, receipt_sha256=pin)
         paths[name] = dest
     members = build_index(work / "members", list(paths.values()))
@@ -260,7 +335,12 @@ def derive(source, base, revision, replacements, work):
         layout=docs / "packages.toml",
         requirements=docs / "runtime-requirements.txt",
     )
-    pack_release(work / "assembled", work / "profile", revision)
+    options = (
+        {}
+        if development_revision is None
+        else {"development_revision": development_revision}
+    )
+    pack_release(work / "assembled", work / "profile", revision, **options)
     batch = work / "batch"
     (profile,) = (work / "profile").glob("*.ghpkg")
     index = build_index(batch / "index", [*paths.values(), profile])

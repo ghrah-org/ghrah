@@ -186,6 +186,7 @@ def describe(root):
             {
                 "version": row["version"],
                 "revision": row["revision"],
+                **{k: row[k] for k in ("development_revision",) if k in row},
                 "sha256": key,
                 "target": row["target"],
                 "yanked": row["yanked"],
@@ -261,7 +262,8 @@ def prepare(old, work, archives, yanked):
     return index
 
 
-def publish(args):
+def publish(args, *, built=None, extras=(), expected_index=None):
+    require(not extras or built is not None, "仅新建源可以附带选装包")
     root = args.source
     if args.action == "import":
         require(
@@ -276,6 +278,10 @@ def publish(args):
         pointer = root / "index.json"
         if pointer.exists() or pointer.is_symlink():
             old, _, default = snapshot(root)
+        if expected_index is not None:
+            require(
+                old and old.digest == expected_index, "制包期间软件源已变化，请重新派生"
+            )
         docs = None
         archives = []
         yanked = []
@@ -288,8 +294,16 @@ def publish(args):
             if args.action == "derive":
                 require(old and args.base in profiles(old), "请指定已知的基线组合摘要")
                 docs, rows = batch.derive(
-                    root, args.base, args.revision, args.replace, work
+                    root,
+                    args.base,
+                    args.revision,
+                    args.replace,
+                    work,
+                    development_revision=getattr(args, "development_revision", None),
                 )
+            elif built is not None:
+                require(args.action == "import" and old is None, "建源必须使用新目录")
+                docs, rows = batch.receive_runtime(args.batch, work, **built)
             else:
                 docs, rows = batch.receive(
                     args.batch, work, args.sample, args.manifest_sha256
@@ -315,6 +329,7 @@ def publish(args):
                     "组合版本或修订必须递增，禁止同号替换",
                 )
             archives = [work / "batch/index" / location(r) for r in rows.values()]
+            archives.extend(extras)
             event.update(profile=key, files=files(docs))
 
         candidate = prepare(old, work, archives, yanked)
@@ -370,7 +385,16 @@ def main():
             )
         elif action == "derive":
             cmd.add_argument("--base", required=True)
-            cmd.add_argument("--revision", type=int, required=True)
+            numbers = cmd.add_mutually_exclusive_group(required=True)
+            numbers.add_argument(
+                "--revision", type=int, help="新的正式组合修订，仅接受提交构建"
+            )
+            numbers.add_argument(
+                "--development-revision",
+                type=int,
+                metavar="N",
+                help="沿用基线组合的正式修订，附加开发序号 N",
+            )
             cmd.add_argument(
                 "--replace",
                 nargs=2,
@@ -415,7 +439,8 @@ def main():
             if row["sha256"] == result["default"]:
                 state = "当前"
             print(
-                f"{state}  {row['version']} 修订 {row['revision']}  {row['target']}  {row['sha256']}"
+                f"{state}  {row['version']} 修订 {batch.revision_text(row)}  "
+                f"{row['target']}  {row['sha256']}"
             )
             print("      新增归档 " + "、".join(row["added"]))
     else:

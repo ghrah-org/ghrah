@@ -17,7 +17,14 @@ from mei.errors import MeiError
 from mei.index import Index
 
 from scripts.build import require
-from scripts.local_batch import EXECUTION, PLAN, digest, directory, regular
+from scripts.local_batch import (
+    EXECUTION,
+    PLAN,
+    digest,
+    directory,
+    regular,
+    revision_text,
+)
 from scripts.local_source import profiles, snapshot
 from scripts.verify_package_releases import read
 
@@ -91,7 +98,8 @@ def cache_report(index, wanted):
         try:
             cache.inspect(row)
         except (MeiError, OSError):
-            missing.append({k: row[k] for k in ("id", "revision", "sha256", "size")})
+            fields = ("id", "revision", "development_revision", "sha256", "size")
+            missing.append({k: row[k] for k in fields if k in row})
     return {"missing": missing, "bytes": sum(row["size"] for row in missing)}
 
 
@@ -297,7 +305,7 @@ def report(result):
     if "preview" in result:
 
         def version(item):
-            return f"{item['version']} r{item['revision']}" if item else "无"
+            return f"{item['version']} r{revision_text(item)}" if item else "无"
 
         previewed = result["preview"]
         print(f"实例 {previewed['name']}  {result['instance_root']}")
@@ -312,7 +320,7 @@ def report(result):
         )
         for row in result["cache"]["missing"]:
             print(
-                f"  {row['id']} r{row['revision']}  {row['size']} 字节  {row['sha256']}"
+                f"  {row['id']} r{revision_text(row)}  {row['size']} 字节  {row['sha256']}"
             )
         recovery = {
             "no-change": "没有变化",

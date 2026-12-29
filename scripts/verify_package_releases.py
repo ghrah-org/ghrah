@@ -87,16 +87,28 @@ def sources(folder, pins):
     return records
 
 
+def revision_key(item, *, dependency=False):
+    # 独立验收器也在没有安装 mei 的环境运行。
+    label = f"依赖 {item['id']}" if dependency else "包"
+    revision = item.get("revision", 1 if dependency else None)
+    require(type(revision) is int and 1 <= revision <= 2147483647, f"{label}修订号无效")
+    number = item.get("development_revision", 0)
+    if "development_revision" in item:
+        require(
+            "revision" in item and type(number) is int and 1 <= number <= 2147483647,
+            f"{label}开发序号无效或缺少基线修订",
+        )
+    return revision, number
+
+
 def dependencies(row, locked):
     require(not row["conflicts"] and not row.get("hooks"), "未经批准的维护动作或冲突")
     for dep in row["requires"]:
         candidate = locked.get(dep["id"])
-        minimum = dep.get("revision", 1)  # mei 允许精确版本省略最低修订。
         require(
             candidate
             and dep["version"] == "=" + candidate["version"]
-            and type(minimum) is int
-            and 1 <= minimum <= candidate["revision"],
+            and revision_key(dep, dependency=True) <= revision_key(candidate),
             f"依赖不满足 {dep['id']}",
         )
 
@@ -143,6 +155,13 @@ def inspect(folder, target, pin, *, index_root=None):
         "伴随文件与计划不一致",
     )
     locked = unique([(p["id"], p) for p in [profile, *assembly["lock"]["members"]]])
+    require(
+        "development_revision" in profile
+        or all(
+            "development_revision" not in pin for pin in assembly["lock"]["members"]
+        ),
+        "正式组合不能锁定开发成员",
+    )
     pool = index_root or folder / "index"
     index = read(pool / "index.json")
     require(index["kind"] == "package-index" and index["schema"] == 2, "不支持的索引")
@@ -158,19 +177,25 @@ def inspect(folder, target, pin, *, index_root=None):
         require(
             identity["target"] == target
             and not row["yanked"]
+            and revision_key(identity) == revision_key(row)
             and all(row[k] == v for k, v in identity.items()),
             f"撤回或归档身份错误 {name}",
         )
         dependencies(row, locked)
         if name == "ghrah":
             require(
-                {d["id"] for d in row["requires"]} == plan["packages"].keys(),
-                "组合缺少依赖",
+                {d["id"] for d in row["requires"]} == plan["packages"].keys()
+                and all(
+                    revision_key(d) == revision_key(locked[d["id"]])
+                    for d in row["requires"]
+                ),
+                "组合依赖与成员锁不符",
             )
         else:
             package = plan["packages"][name]["package"]
             require(
                 not package["hooks"]
+                and revision_key(package) == revision_key(row)
                 and all(
                     package[k] == row[k]
                     for k in (
@@ -202,7 +227,7 @@ def transition(before, after, member="text-editor"):
         a, b = before[name], after[name]
         require(
             a["version"] == b["version"]
-            and a["revision"] < b["revision"]
+            and revision_key(a) < revision_key(b)
             and a["sha256"] != b["sha256"],
             "修订未递增或归档未变化",
         )
@@ -274,7 +299,7 @@ def replay(root, policy, target):
 
 def remember(identities, entries):
     for entry in entries:
-        key = (entry["target"], entry["id"], entry["version"], entry["revision"])
+        key = (entry["target"], entry["id"], entry["version"], *revision_key(entry))
         sha = entry["sha256"]
         require(identities.setdefault(key, sha) == sha, f"同身份不同字节 {key}")
 

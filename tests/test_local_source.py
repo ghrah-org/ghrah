@@ -25,6 +25,8 @@ except ModuleNotFoundError as exc:
 
 EDITOR = os.getenv("GHRAH_EDITOR_BATCHES")
 SETTINGS = os.getenv("GHRAH_SETTINGS_BATCHES")
+HANDOFF = os.getenv("GHRAH_LOCAL_HANDOFF")
+DEVELOPMENT = os.getenv("GHRAH_DEVELOPMENT_BUILDS")
 
 
 @unittest.skipUnless(source, "需要已安装 mei 和 ghrah-toolchain 的 Linux 环境")
@@ -96,6 +98,98 @@ class RealBatches(unittest.TestCase):
             "--target",
             source.EXECUTION,
         )
+
+
+@unittest.skipUnless(
+    source and HANDOFF and DEVELOPMENT,
+    "需提供 GHRAH_LOCAL_HANDOFF 和 GHRAH_DEVELOPMENT_BUILDS",
+)
+class DevelopmentTests(RealBatches):
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(Path(HANDOFF) / "desktop-settings", self.root)
+        self.base = source.describe(self.root)["releases"][0]
+
+    def request(self, base, label, number, parts=("web", "service")):
+        receipts = [Path(DEVELOPMENT) / label / p / "build.json" for p in parts]
+        return SimpleNamespace(
+            action="derive",
+            source=self.root,
+            base=base,
+            revision=None,
+            development_revision=number,
+            replace=[(p, sha(p)) for p in receipts],
+        )
+
+    def test_derive_partial_then_complete_and_return_to_release(self):
+        def plan(key):
+            return source.read(self.root / "releases" / key / source.PLAN)["assembly"]
+
+        base = self.base["sha256"]
+        before = plan(base)
+        page = self.request(base, "dev1", 1, ("web",))
+        first = source.publish(page)
+        self.assertEqual(source.publish(page)["status"], "unchanged")
+        self.assertEqual(len(first["changes"]["added"]), 2)
+        service = self.request(first["default"], "dev1", 2, ("service",))
+        second = source.publish(service)
+        selected = plan(second["default"])
+        self.assertEqual(selected["profile"]["revision"], self.base["revision"])
+        self.assertEqual(selected["profile"]["development_revision"], 2)
+        self.assertEqual(selected["revision"], 1)
+        members = {p["id"]: p for p in selected["lock"]["members"]}
+        changed = {"agentconf-settings-web", "ghrah-agentconf-client"}
+        for pin in before["lock"]["members"]:
+            after = members[pin["id"]]
+            if pin["id"] in changed:
+                self.assertEqual(after["development_revision"], 1)
+                self.assertEqual(after["revision"], pin["revision"])
+            else:
+                self.assertEqual(after, pin)
+        index = source.Index.load(self.root)
+        profile = source.profiles(index)[second["default"]]
+        for rule in profile["requires"]:
+            self.assertEqual(
+                rule.get("development_revision"),
+                members[rule["id"]].get("development_revision"),
+            )
+        final = self.request(second["default"], "simulated-r6", None)
+        final.revision = self.base["revision"] + 1
+        official = plan(source.publish(final)["default"])
+        self.assertNotIn("development_revision", official["profile"])
+        self.assertFalse(
+            any("development_revision" in p for p in official["lock"]["members"])
+        )
+
+    def test_refuse_unbound_receipt_and_reused_number(self):
+        base = self.base["sha256"]
+        request = self.request(base, "dev1", 1, ("web",))
+        original = sha(self.root / "index.json")
+        receipt = request.replace[0][0]
+        copied = self.work / "copy"
+        shutil.copytree(receipt.parent, copied)
+        for number in (None, 0, 2):
+            record = source.read(receipt)
+            if number is None:
+                del record["development_revision"]
+            else:
+                record["development_revision"] = number
+            path = copied / "build.json"
+            write(path, record)
+            request.replace = [(path, sha(path))]
+            with self.assertRaisesRegex(
+                (ValueError, MeiError), "development_revision|开发修订"
+            ):
+                source.publish(request)
+            self.assertEqual(sha(self.root / "index.json"), original)
+        request = self.request(base, "dev1", None)
+        request.revision = self.base["revision"] + 1
+        with self.assertRaisesRegex(ValueError, "开发组合"):
+            source.publish(request)
+        first = source.publish(self.request(base, "dev1", 1))
+        with self.assertRaisesRegex(ValueError, "开发序号必须递增"):
+            source.publish(self.request(first["default"], "dev2", 1))
+        self.assertEqual(sha(self.root / "index.json"), first["index_sha256"])
 
 
 @unittest.skipUnless(

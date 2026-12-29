@@ -13,6 +13,37 @@ from scripts import verify_release_upgrade as upgrade
 
 
 class ProvenanceTests(unittest.TestCase):
+    def test_development_identity_and_dependency_bound(self):
+        pin = {
+            "id": "web",
+            "version": "1.0.0",
+            "revision": 5,
+            "target": "linux-x86_64",
+            "sha256": "a" * 64,
+        }
+        dev = dict(pin, development_revision=2, sha256="b" * 64)
+        later = dict(pin, revision=6, sha256="c" * 64)
+        identities = {}
+        gate.remember(identities, [pin, dev, later])
+        self.assertEqual(len(identities), 3)
+        with self.assertRaisesRegex(ValueError, "同身份"):
+            gate.remember(identities, [dict(dev, sha256="d" * 64)])
+        rule = {
+            "id": "web",
+            "version": "=1.0.0",
+            "revision": 5,
+            "development_revision": 2,
+        }
+        row = {"conflicts": [], "requires": [rule]}
+        for item in (dev, dict(dev, development_revision=10), later):
+            gate.dependencies(row, {"web": item})
+        for item in (pin, dict(dev, development_revision=1)):
+            with self.assertRaisesRegex(ValueError, "依赖不满足"):
+                gate.dependencies(row, {"web": item})
+        for bad in (True, 0, None, 2147483648):
+            with self.assertRaises(ValueError):
+                gate.revision_key(dict(dev, development_revision=bad))
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
