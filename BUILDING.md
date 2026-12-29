@@ -153,6 +153,75 @@ python -m mei add ghrah --root-id ghrah -s --json
 
 第二批只取组合和编辑器两个归档，共 9,886 字节，再次同步应为 0。查看 `data.sources.trial.transfer.archive_bytes`。本地目录的网络字节始终为 0。同步不切换实例，最后一条仅预览空根的包选择。
 
+### 从本地源升级已有实例
+
+在 Linux x86_64 GNU 上使用上文锁定的管理工具。准备好对应的 Python 3.15.2、uv 和本机 wheel 目录。这里使用工具链 0.3.0a7 的实例锁和内部暂存接口，升级工具版本时需复验锁内检查和恢复流程。更新范围是具名实例的主版运行包。独立安装的原生宿主、解释器和管理工具保持原样。
+
+先把 `GHRAH_HOME` 设为**已有测试实例的父目录**，`MEI_HOME` 指向独立管理目录，`SOURCE` 指向核验过的累计源真实目录，`WHEELS` 指向对应运行依赖。以下示例的实例名为 `trial`。源要同时保留已装组合和目标组合的原包与原始计划。即使目标组合修订较高，也会拒绝任何成员降级或同号替换。只拿到已展开的安装目录时需向构建方索取原批次。
+
+```sh
+unset MEI_INDEX MEI_ROOT
+export GHRAH_HOME MEI_HOME UV_OFFLINE=1 UV_NO_INDEX=1 UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never
+export UV_FIND_LINKS="$WHEELS"
+# 首次登记一次，已登记时跳过
+python -m mei source add-directory trial "$SOURCE" --target linux-x86_64-gnu
+ghrah distro status trial --json
+python -m scripts.local_source list --source "$SOURCE"
+PREVIEW="$(mktemp -d)/upgrade.json"
+python -m scripts.local_source preview --source "$SOURCE" --instance trial --out "$PREVIEW"
+```
+
+默认选预览时的当前组合。指定历史目标可加 `--profile "$PROFILE_SHA"`，值取自列表的完整组合包摘要。预览在临时目录精确重放两代并检查原始计划，在实例、数据、快照、源和管理目录之外新建预览文件，不覆盖已有文件。核对当前代、目标、成员变化、缺件、停机及恢复条件。空间估算分别列出重放、数据副本和已占用的旧代，不含所有运行环境开销。预览仅供本人本机使用，文件内摘要用于检测意外修改，不能证明作者身份。
+
+```sh
+# 可单独补件并检查 transfer，apply 也会按相同清单补件
+python -m scripts.local_source fetch --preview "$PREVIEW" --json
+OP=trial-01
+python -m scripts.local_source apply --preview "$PREVIEW" --operation "$OP"
+```
+
+同步只使用与真实路径和平台匹配的已登记源，不切换默认源。按两代原始锁的并集取件，缓存已有新版时也会补齐旧版。查看 `transfer.fetched`、`cache_hits`、`archive_bytes` 和 `network_bytes`。这几项记录 mei 的归档复制和网络传输，源内核验和临时重放还会读本机文件。
+
+- `before-stop` 时旧实例仍在运行。保存工作后显式停机，再次提交同一预览和操作号。原本已经停机的实例可直接进入 `switched`。
+- `unchanged` 或 `confirmed` 时已结束，无需再启动或确认。每次新升级换一个操作号。
+- 预览有效期为 24 小时。进入切换前会复核源、撤回状态、原始计划、当前代、配置和数据目录身份。若已过期或发生变化，先查询未完成的操作，按需取消再重新预览。
+
+```sh
+# 仅在 before-stop 且已保存工作时执行
+ghrah distro stop trial
+python -m scripts.local_source apply --preview "$PREVIEW" --operation "$OP"
+# 仅在 switched 后启动候选
+ghrah distro start trial
+ghrah distro status trial --json
+ghrah distro local-update trial --operation "$OP" --json
+```
+
+等状态进入 `validating`，核对运行代等于预览的 `candidate.generation`、Observer 和已启用服务就绪、原业务数据可读，再执行 `ghrah distro local-update trial --operation "$OP" --confirm --json`。确认后 `last-good` 才指向新代。重复提交同号操作可复查结果。
+
+**中断时先查状态**。用上面的 `local-update` 查询实际指针、阶段及快照位置，即使源已移走或预览过期也可查。指针仍在旧代时可用 `ghrah distro local-update trial --operation "$OP" --recover --json` 取消。若已切换，先保存工作、停止实例再用该命令恢复。兼容时恢复旧程序并验证启动，保留当前数据。无法证明旧版能读当前数据时会报错并记录 `manual`。保留两代、数据与快照，核对原因，勿直接覆盖数据。若决定继续候选，显式执行 `ghrah distro start trial --version "$CANDIDATE_GENERATION"` 后重新验证再确认。已确认的操作不能用恢复命令降级。
+
+### 在离线交接目录复验升级
+
+交接目录包含 `editor/`、`agentconf/` 两份双批源、`tools/` 管理工具及额外依赖、`wheels/` 运行依赖、`locks/`、验收脚本与 `SHA256SUMS`。只从可信介质接收，先通过独立渠道确认整个交接包摘要。宿主须预装 Linux x86_64 GNU、可用的 CPython 3.15.2 和 uv（验收使用 0.13.13）。本项验收通过 Observer 的本机接口读写测试项目，无需浏览器。保留独立的回环网络或确保 4112 端口空闲。
+
+```sh
+# 在已解包的 handoff/ 下执行
+sha256sum -c SHA256SUMS
+H="$PWD"
+WORK="$(mktemp -d)"
+export UV_OFFLINE=1 UV_NO_INDEX=1 UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never
+export UV_CACHE_DIR="$WORK/cache" UV_LINK_MODE=copy PYTHONDONTWRITEBYTECODE=1
+uv venv --python 3.15.2 "$WORK/env"
+P="$WORK/env/bin/python"
+uv pip install --python "$P" --require-hashes --find-links "$H/tools/deps" --find-links "$H/wheels" -r "$H/tools/requirements.txt"
+uv pip install --python "$P" --no-deps "$H"/tools/*.whl
+uv pip check --python "$P"
+"$P" -m tests.verify_local_source_upgrade --handoff "$H" --source editor --out "$WORK/editor"
+"$P" -m tests.verify_local_source_upgrade --handoff "$H" --source agentconf --out "$WORK/agentconf"
+```
+
+两次测试各自从全新的用户、包根和实例目录起步。在临时副本上先启用基线历史索引，安装并启动，随后原子启用第二批索引，原介质不变。脚本保留各阶段回执及实例，最后停止测试服务。查看 `verified.json`、`client-fetch.json`、`new-only-fetch.json` 和操作回执。若系统支持非特权用户与网络命名空间，可将每条验收命令分别放入 `unshare --user --map-root-user --net` 创建的独立环境中，先执行 `ip link set lo up`，无需关闭其他桌面。发行仓的单测可另设 `GHRAH_LOCAL_HANDOFF` 指向该交接目录以验证撤回和配置漂移。
+
 ### 更新项目开发源
 
 在独立的项目源中导入基线。将 `BASE` 设为 `list --json` 中的 `default` 组合包摘要，`REVISION` 取高于该版本所有历史组合的修订。对每个变化的成员提交一组 `--replace`，包括从已提交源码构建的单包配方回执和预先确认的回执摘要。`.ghpkg` 与回执放在同一目录，沿用回执内的原文件名。原声明和运行依赖锁不变。新增成员或更改依赖锁时应重新走发行构建。

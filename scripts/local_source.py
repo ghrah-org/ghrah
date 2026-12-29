@@ -346,6 +346,8 @@ def publish(args):
 
 
 def main():
+    from scripts import local_upgrade
+
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest="action", required=True)
     for action, help_text in (
@@ -379,9 +381,15 @@ def main():
         elif action == "yank":
             cmd.add_argument("--archive", action="append", required=True)
             cmd.add_argument("--reason", required=True)
+    local_upgrade.register(cmds)
     args = parser.parse_args()
     try:
-        result = describe(args.source) if args.action == "list" else publish(args)
+        if args.action == "preview":
+            result = local_upgrade.preview(args)
+        elif args.action in ("fetch", "apply"):
+            result = local_upgrade.execute(args)
+        else:
+            result = describe(args.source) if args.action == "list" else publish(args)
     except (
         MeiError,
         OSError,
@@ -391,10 +399,15 @@ def main():
         IndexError,
         AttributeError,
     ) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        error = {"error": str(exc)}
+        if hasattr(exc, "detail"):
+            error["data"] = exc.detail
+        print(json.dumps(error, ensure_ascii=False), file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
+    elif args.action in ("preview", "fetch", "apply"):
+        local_upgrade.report(result)
     elif args.action == "list":
         print(f"{result['packages']} 个归档，索引 {result['index_sha256']}")
         for row in result["releases"]:
