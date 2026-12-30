@@ -3,10 +3,10 @@
 import json
 import shutil
 import sys
-import tomllib
 from pathlib import Path
 
 import tomlkit
+import tomllib
 from mei.application.packaging import stage_static
 from mei.archive_writer import write_batch
 from mei.index import build_index
@@ -52,6 +52,8 @@ def indexes(work, config):
         definitions[name] = tomllib.loads(recipe.read_text())["packages"][name]
         (wheel,) = (out / "tools").glob(name.replace("-", "_") + "-*.whl")
         inputs[name] = [(f"lib/{name}/{wheel.name}", wheel)]
+    for wheel in (out / "tools").glob("ghrah_ability_format-*.whl"):
+        inputs["ghrah-toolchain"].append((f"lib/ghrah-toolchain/{wheel.name}", wheel))
     revisions = json.loads((work / "admin.json").read_bytes())
     archives = revised_packages(work, definitions, inputs, revisions, "linux-x86_64")
     # 只允许项目服务增加发行仓明确批准的工作区资源，保留其余资源约束。

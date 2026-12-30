@@ -6,11 +6,12 @@ import platform
 import shutil
 import sys
 import tempfile
-import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from scripts import build, windows
+import tomllib
+
+from scripts import ability_tools, build, windows
 from scripts import nightly_history as history
 from scripts.build import ROOT, TARGET, read, require, run, sha, write
 
@@ -87,7 +88,8 @@ def grant_personal_skill(work, config):
     missing = [action for action in imports if action not in granted]
     if missing:
         layout.write_text(
-            original + '\n[[access]]\nsubject = "subject"\nresource = "core-abilities"\n'
+            original
+            + '\n[[access]]\nsubject = "subject"\nresource = "core-abilities"\n'
             f"actions = {json.dumps(missing)}\n"
             'reason = "默认助手导入随包会议 Skill"\n'
         )
@@ -185,6 +187,12 @@ def bootstrap(work, config, tools):
     mei = wheel("mei", "mei_sha256")
     (chain / "wheelhouse").mkdir(exist_ok=True)
     shutil.copyfile(tools / mei["wheel"], chain / "wheelhouse" / mei["wheel"])
+    author = ability_tools.stage(
+        chain, work / "ghrah-core", tools, commit=config["sources"]["ghrah-core"]
+    )
+    if author:
+        name = author["ability_format"]["wheel"]
+        shutil.copyfile(tools / name, chain / "wheelhouse" / name)
     requirements = tools / "requirements.txt"
     run(
         "uv",
@@ -198,6 +206,7 @@ def bootstrap(work, config, tools):
         "--no-emit-project",
         "--no-emit-package",
         "mei",
+        *ability_tools.EXCLUDE,
         "-o",
         requirements,
         cwd=chain,
@@ -208,6 +217,7 @@ def bootstrap(work, config, tools):
         dict(
             tool,
             mei=mei,
+            **author,
             lock_sha256=sha(chain / "uv.lock"),
             requirements_sha256=sha(requirements),
             uv=build.output("uv", "--version"),
@@ -337,6 +347,10 @@ def packages(work, config, wheels, ledger, *, distribution=None):
             )
             shutil.copyfile(dest / "build.json", receipts / f"{name}.json")
             wheels.extend((dest / "packages" / name / "data").rglob("*.whl"))
+    author = read(out / "tools/toolchain.json").get("ability_format")
+    if author:
+        (core,) = [p for p in wheels if p.name.startswith("ghrah_core-")]
+        ability_tools.check_rules(core, author, core=True)
     for repo, commit in config["sources"].items():
         clean(work / repo, commit)
     selection = work / "selection"
@@ -560,6 +574,7 @@ def warm(work, *, wheel_lock=None, desktop=True):
         "--no-emit-project",
         "--no-emit-package",
         "mei",
+        *ability_tools.EXCLUDE,
         "-o",
         deps,
         cwd=chain,

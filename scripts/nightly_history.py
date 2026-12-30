@@ -58,8 +58,11 @@ def admin_revisions(work, config, history):
         ("mei", "mei_sha256", tools["mei"]),
         ("ghrah-toolchain", "toolchain_sha256", tools),
     ):
-        if wheel["wheel_sha256"] == config["tools"][key] and (
-            name == "mei" or revisions["mei"] == config["admin_revisions"]["mei"]
+        author = tools.get("ability_format") if name == "ghrah-toolchain" else None
+        if (
+            not author
+            and wheel["wheel_sha256"] == config["tools"][key]
+            and (name == "mei" or revisions["mei"] == config["admin_revisions"]["mei"])
         ):
             revisions[name] = config["admin_revisions"][name]
         else:
@@ -68,5 +71,7 @@ def admin_revisions(work, config, history):
                 sha(work / name / "ghrah/recipe.toml"),
                 revisions.copy(),
             ]
+            if author:
+                inputs.append(author["wheel_sha256"])
             revisions[name] = allocate(history, name, inputs, config["serial"])
     return revisions

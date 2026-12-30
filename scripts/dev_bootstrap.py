@@ -4,6 +4,7 @@
 import argparse
 import fcntl
 import hashlib
+import json
 import os
 import platform
 import shlex
@@ -130,6 +131,50 @@ def install_python(binary, downloads, run_env):
     return Path(python)
 
 
+def verify_payload(archive, payload):
+    """拒绝复用与引导包不同的依赖锁、工具或额外 wheel。"""
+    with zipfile.ZipFile(archive) as z:
+        expected = {
+            name.removeprefix("payload/")
+            for name in z.namelist()
+            if name.startswith("payload/") and name.count("/") == 1
+        }
+        actual = {p.name for p in payload.iterdir() if p.name != "builder"}
+        require(actual == expected, "开发工具文件集合已变化")
+        for name in expected:
+            path = payload / name
+            require(
+                not path.is_symlink()
+                and path.is_file()
+                and digest(path)
+                == hashlib.sha256(z.read("payload/" + name)).hexdigest(),
+                f"开发工具内容已变化 {name}",
+            )
+
+
+def verify_author(payload, tools):
+    """对照来自 Core 的回执核对已安装的静态模块。"""
+    path = payload / "ability-format.json"
+    if path.exists():
+        record = json.loads(path.read_bytes())
+    elif (payload / "toolchain.json").exists():
+        record = json.loads((payload / "toolchain.json").read_bytes())["ability_format"]
+    else:
+        return
+    site = tools / "lib/python3.15/site-packages"
+    require(
+        (
+            site / f"ghrah_ability_format-{record['version']}.dist-info/METADATA"
+        ).is_file(),
+        "缺少配套作者规则",
+    )
+    for name, sha in record["source_files"].items():
+        require(
+            digest(site / "ghrah_ability_format" / name) == sha,
+            f"已安装的作者规则不符 {name}",
+        )
+
+
 def prepare(archive, root, cache):
     binary = directory(root / "bin")
     process = {
@@ -146,6 +191,7 @@ def prepare(archive, root, cache):
             "NO_PROXY",
             "SSL_CERT_FILE",
             "SSL_CERT_DIR",
+            "UV_OFFLINE",
         }
     }
     process.update(
@@ -165,6 +211,7 @@ def prepare(archive, root, cache):
                 if member.startswith("payload/"):
                     z.extract(member, tmp)
             (Path(tmp) / "payload").rename(payload)
+    verify_payload(archive, payload)
     if not (root / "ready").exists():
         downloads = directory(cache / "downloads")
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -193,6 +240,8 @@ def prepare(archive, root, cache):
                 env=process,
                 check=True,
             )
+    verify_author(payload, root / "tools")
+    if not (root / "ready").exists():
         (root / "ready").touch()
     return root / "tools/bin/ghrah", binary, payload / "builder"
 
@@ -201,6 +250,7 @@ def launcher(cli, binary):
     return (
         "#!/bin/sh\n"
         f'export PATH={shlex.quote(str(binary))}:"$PATH"\n'
+        f'if [ "${{1-}}" = ability ]; then exec {shlex.quote(str(cli))} "$@"; fi\n'
         f'exec {shlex.quote(str(cli))} env "$@"\n'
     )
 
@@ -220,7 +270,7 @@ def check_launcher(path, content):
     )
 
 
-def setup(archive):
+def setup(archive, *, tools_only=False):
     require(
         sys.platform == "linux"
         and platform.machine() == "x86_64"
@@ -242,13 +292,18 @@ def setup(archive):
         cli, binary, builder = prepare(
             archive, base, directory(dirs.user_cache_path / "devkit")
         )
-        print("初始化独立开发桌面，首次运行将从 GitHub 验签并构建本地源", flush=True)
-        env = dict(os.environ, PATH=str(binary) + os.pathsep + os.defpath)
-        subprocess.run(
-            [cli, "env", "init", "--from-github", "--builder", builder],
-            check=True,
-            env=env,
-        )
+        if tools_only:
+            subprocess.run([cli, "ability", "--help"], check=True)
+        else:
+            print(
+                "初始化独立开发桌面，首次运行将从 GitHub 验签并构建本地源", flush=True
+            )
+            env = dict(os.environ, PATH=str(binary) + os.pathsep + os.defpath)
+            subprocess.run(
+                [cli, "env", "init", "--from-github", "--builder", builder],
+                check=True,
+                env=env,
+            )
         directory(link.parent)
         check_launcher(link, content)
         if not link.exists():
@@ -262,13 +317,19 @@ def setup(archive):
     print(f"已安装 {link}")
     if str(link.parent) not in os.get_exec_path():
         print('当前 PATH 缺少用户命令目录，可执行 export PATH="$HOME/.local/bin:$PATH"')
-    print("执行 ghrah-dev start 启动桌面，在组件仓执行 ghrah-dev deploy 升级。")
+    print("执行 ghrah-dev ability --help 查看作者命令。")
+    if not tools_only:
+        print("执行 ghrah-dev start 启动桌面，在组件仓执行 ghrah-dev deploy 升级。")
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--tools-only", action="store_true", help="只安装开发工具，不创建桌面或获取源码"
+    )
+    args = parser.parse_args()
     try:
-        setup(Path(sys.argv[0]).resolve(strict=True))
+        setup(Path(sys.argv[0]).resolve(strict=True), tools_only=args.tools_only)
     except (
         OSError,
         ValueError,

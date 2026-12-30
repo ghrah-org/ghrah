@@ -25,6 +25,7 @@ class NightlyDevkitTests(unittest.TestCase):
             file = self.tools / f"{name.replace('-', '_')}-1-py3-none-any.whl"
             with ZipFile(file, "w") as w:
                 w.writestr(entry, "")
+                w.writestr("tool-1.dist-info/METADATA", "Name: " + name)
             return {
                 "wheel": file.name,
                 "wheel_sha256": build.sha(file),
@@ -103,6 +104,46 @@ class NightlyDevkitTests(unittest.TestCase):
             self.assertIn("payload/builder/scripts/repo_derive.py", z.namelist())
             self.assertNotIn("payload/builder/scripts/nightly_publish.py", z.namelist())
             self.assertTrue(any(n.endswith("/LICENSE") for n in z.namelist()))
+
+    def test_author_wheel_is_required_and_bound_to_core(self):
+        chain = self.tools / self.record["wheel"]
+        with ZipFile(chain, "w") as w:
+            w.writestr(
+                "tool-1.dist-info/METADATA", "Requires-Dist: ghrah-ability-format==1"
+            )
+        self.record["wheel_sha256"] = build.sha(chain)
+        self.freeze()
+        with self.assertRaisesRegex(ValueError, "作者规则"):
+            kit.inputs(self.base, self.batch)
+        author = self.tools / "ghrah_ability_format-1-py3-none-any.whl"
+        with ZipFile(author, "w") as w:
+            w.writestr("ghrah_ability_format/authoring.py", b"")
+        self.batch["sources"]["ghrah-core"] = "4" * 40
+        entry = self.record["ability_format"] = {
+            "commit": "4" * 40,
+            "wheel": author.name,
+            "version": "1",
+            "wheel_sha256": build.sha(author),
+            "source_files": {"authoring.py": kit.hashlib.sha256(b"").hexdigest()},
+        }
+        self.freeze()
+        self.archive()
+        self.assertEqual(
+            kit.receipt(self.base, self.batch)["inputs"][author.name], build.sha(author)
+        )
+        for key, value in (
+            ("commit", "5" * 40),
+            ("version", "2"),
+            ("wheel_sha256", "bad"),
+            ("source_files", {}),
+        ):
+            with self.subTest(key=key):
+                original = entry[key]
+                entry[key] = value
+                self.freeze()
+                with self.assertRaisesRegex(ValueError, "作者规则"):
+                    kit.inputs(self.base, self.batch)
+                entry[key] = original
 
     def test_mismatched_checkout_and_tool_commits_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "选源"):
