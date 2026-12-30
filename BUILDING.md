@@ -202,11 +202,47 @@ python3 -IS tests/verify_dev_bootstrap.py dist/devkit/ghrah-dev.pyz
 
 ## 维护本地累计软件源
 
-在 Linux x86_64 GNU 的发行仓根目录使用 Python 3.15.2，环境中预装 `mei==0.1.0a4` 和 `ghrah-toolchain==0.3.0a7`。以下命令用同一个解释器运行。本地源接收受信文件，只提供主版运行包。工具、解释器、原生依赖和宿主另行准备。用独立目录分别保存已验收的基线和项目开发源。不要写入旧 ZIP 源或直接修改已发布文件。
+在发行仓根目录使用 Python 3.15.2，环境中预装 `mei==0.1.0a4` 和 `ghrah-toolchain==0.3.0a7`。以下命令用同一个解释器运行。本地源接收受信文件，只提供主版运行包。工具、解释器、原生依赖和宿主另行准备。用独立目录分别保存已验收的基线和项目开发源。不要写入旧 ZIP 源或直接修改已发布文件。
+
+### 从 Windows 原生十包建立离线开发源
+
+在 Windows x64 普通用户的 PowerShell 中，使用 Python 3.15.2、uv 和同批已验签工具。工具链须含 `repo create --from-native`。先按[本机复建](#在-windows-或-linux-本机复建十个组件包)生成两轮提交包，将其输出目录设为 `$inputs\native`。保留六仓干净检出、原有缓存和执行器。不要把开发包登记成正式修订。
+
+| 输入 | 约定 |
+| --- | --- |
+| `$inputs\native` | 复建入口的 `verified.json` 和 `first\包名\` 下的提交回执及原始归档 |
+| `$inputs\tools` | 与当前环境相同的 mei 和 ghrah-toolchain wheel，每种各一份 |
+| `$inputs\mei\ghrah\recipe.toml`、`$inputs\ghrah-toolchain\ghrah\recipe.toml` | 与工具 wheel 同源的两份管理包声明 |
+| `$work\sources.json` | 在受信取源端验签后记录的仓名到完整提交哈希的映射。含 `ghrah`、六个组件仓、`mei` 和 `ghrah-toolchain` |
+| `$deps` | 按 [Windows 依赖锁](locks/windows-x86_64.sha256)保存的 `wheels\` 和 `tool-deps\`，与制包缓存分开 |
+
+在发行仓根目录执行。将 `$revision` 设为已选择的组合基线修订，`$adminRevision` 设为本次两个管理包独立分配的未用修订。下例创建独立客户端，所有制包和求解均使用已备齐的本机输入。冻结只记录本批已核对的输入。若跨机移交，在取源端生成清单，接收端使用独立取得的摘要，不能从待验目录重新生成摘要作为信任依据。
+
+```powershell
+$env:MEI_HOME = "$work\client"
+$env:UV_OFFLINE = "1"
+python -B -m scripts.native_source develop --inputs $inputs --sources "$work\src" `
+    --executor "$work\wxc-exec.exe" --cache "$work\cache"
+if ($LASTEXITCODE) { throw "开发快照复核失败" }
+$pin = python -B -m scripts.native_source freeze --inputs $inputs --commits "$work\sources.json" `
+    --revision $revision --admin-revision $adminRevision
+if ($LASTEXITCODE) { throw "冻结失败" }
+ghrah repo create w2 --builder $PWD --from-native $inputs --input-sha256 $pin `
+    --wheels $deps --at "$work\source"
+if ($LASTEXITCODE) { throw "建源失败" }
+mei sync w2 --select ghrah
+if ($LASTEXITCODE) { throw "同步失败" }
+python -B -m scripts.native_source replay --source "$work\source"
+if ($LASTEXITCODE) { throw "空根重放失败" }
+```
+
+`develop` 将开发快照写到新的 `dev\`，逐包比对提交、选区、构建动作、工具摘要和完整包记录，仅排除开发序号。建源时从七个成员 wheel（含 Observer 客户端）重新求解 Windows 依赖。运行源含十个开发包和一个精确组合，均为 `dev.1`。管理工具在 `admin\` 下单独建索引。包和执行目标为 `windows-x86_64`，运行计划目标为 `windows-amd64`。新目录通过空根重放和管理包核验后才登记。比较 `build-report.json` 中的 `verified.plan_sha256` 与首次独立重放的 `plan_sha256`。
+
+Windows 的目录源读写按同一目录标识互斥。活动 `index.json` 最后切换，文件被占用时应先解除占用再重试。保留历史和按摘要存放的原件。测试请在独立客户端设置 `GHRAH_WINDOWS_SOURCE` 指向新源，运行 `python -B -m unittest discover -s tests -p test_native_source.py -v`，故障用例只操作临时副本。
 
 ### 从 GitHub 主线直接建源
 
-使用带 `repo create` 的开发版工具链，在受信的发行仓根目录执行。建源程序与公钥取自 `--builder`，发行清单、依赖锁和制包源码取自 GitHub。每个仓库只选择一次 `main`，验签后按对应提交构建。运行环境需有 Git、GnuPG、curl、uv、Node、pnpm 和远端 mei 所需的配方隔离工具。开发版命令和远端制成的管理包可能处于不同提交。
+在 Linux x86_64 GNU 上使用带 `repo create` 的开发版工具链，在受信的发行仓根目录执行。建源程序与公钥取自 `--builder`，发行清单、依赖锁和制包源码取自 GitHub。每个仓库只选择一次 `main`，验签后按对应提交构建。运行环境需有 Git、GnuPG、curl、uv、Node、pnpm 和远端 mei 所需的配方隔离工具。开发版命令和远端制成的管理包可能处于不同提交。
 
 ```sh
 export MEI_HOME="$(mktemp -d)"

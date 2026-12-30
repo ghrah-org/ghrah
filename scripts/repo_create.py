@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""从 GitHub 签名提交建立 Linux 本地源。只生产系统包，不签发 Nightly。"""
+"""从 GitHub 主线或 Windows 原生制品建立本地源。只生产系统包，不签发 Nightly。"""
 
 import argparse
 import datetime
@@ -11,11 +11,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-
-import tomllib
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -233,7 +232,10 @@ def publish(work, root, batch, verified):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--from-github", choices=["ghrah-org/ghrah"], required=True)
+    origin = parser.add_mutually_exclusive_group(required=True)
+    origin.add_argument("--from-github", choices=["ghrah-org/ghrah"])
+    origin.add_argument("--from-native", type=Path)
+    parser.add_argument("--input-sha256")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--wheels", type=Path)
     parser.add_argument(
@@ -243,7 +245,27 @@ def main():
         "--include", action="append", choices=sorted(OPTIONAL), default=[]
     )
     args = parser.parse_args()
-    require(execution_target() == local_batch.EXECUTION, "需要 Linux x86_64 GNU")
+    if args.from_native:
+        from scripts.native_source import create
+
+        require(
+            args.wheels
+            and args.input_sha256
+            and not args.include
+            and not args.keep_wheels,
+            "原生建源需要固定输入与依赖目录，不支持附加选项",
+        )
+        create(
+            args.from_native.resolve(strict=True),
+            args.input_sha256,
+            args.wheels.resolve(strict=True),
+            args.out.absolute(),
+        )
+        return
+    require(
+        execution_target() == "linux-x86_64-gnu" and not args.input_sha256,
+        "需要 Linux x86_64 GNU",
+    )
     root = args.out.absolute()
     require(not root.exists() and not root.is_symlink(), "建源目标已存在")
     os.environ.update(GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1")

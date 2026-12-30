@@ -5,11 +5,10 @@ import argparse
 import json
 import sys
 import tempfile
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-
-import tomllib
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -22,8 +21,8 @@ from mei.package_contract import PackageRecord
 from mei.recipe import load_recipe
 
 from scripts import local_source
-from scripts.build import TARGET, require, sha
-from scripts.local_batch import PLAN, digest, directory, regular
+from scripts.build import require, sha
+from scripts.local_batch import PLAN, TARGET, digest, directory, regular
 from scripts.local_upgrade import locked_source
 from scripts.split_build import LOCK
 from scripts.verify_package_releases import read

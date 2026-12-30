@@ -11,14 +11,19 @@ from mei.application.offline import apply, preview
 from mei.channel import check_target
 from mei.entity.selection import release
 from mei.index import Index, build_index
+from mei.native_artifact import execution_target
 from mei.package_allocation import encode_record
 from mei.package_contract import IDENTITY, PackageRecord
 
-from scripts import split_build
-from scripts.build import ROOT, TARGET, require, sha, write
+from scripts import split_build, windows
+from scripts.build import ROOT, require, sha, write
 from scripts.verify_package_releases import inspect, read, replay_release
 
-EXECUTION = "linux-x86_64-gnu"
+EXECUTION = execution_target()
+TARGET = {windows.TARGET: windows.TARGET, "linux-x86_64-gnu": "linux-x86_64"}.get(
+    EXECUTION
+)
+require(TARGET is not None, f"不支持本地源目标 {EXECUTION}")
 SAMPLES = ROOT / "tests/fixtures/local-source.json"
 PLAN = "runtime-plan.json"
 DOCUMENTS = (
@@ -39,7 +44,10 @@ def revision_text(row):
 
 
 def directory(path):
-    require(not path.is_symlink() and path.is_dir(), f"需要真实目录 {path}")
+    require(
+        not path.is_symlink() and not path.is_junction() and path.is_dir(),
+        f"需要真实目录 {path}",
+    )
     return path
 
 
@@ -68,7 +76,7 @@ def receipt(record, name, expected):
         record["kind"] == "recipe-build" and re.fullmatch("[0-9a-f]{40}", commit),
         f"需要已提交的配方和源码 {name}",
     )
-    split_build.verify_record(record, name, commit, expected)
+    split_build.verify_record(record, name, commit, expected, target=TARGET)
     require(record["tools"], f"缺少工具摘要 {name}")
     return {
         "commit": commit,
@@ -82,7 +90,7 @@ def nightly(folder, pin):
     report = read(regular(folder / "nightly.json"), digest(pin))
     require(
         report["result"] == "success"
-        and report["target"] == TARGET
+        and report["target"] == TARGET == "linux-x86_64"
         and report["repository"] == "ghrah-org/ghrah",
         "需要成功的 Linux Nightly 回执",
     )
@@ -326,7 +334,14 @@ def derive(source, base, revision, replacements, work, *, development_revision=N
             and release(selected[name]) > release(pins[name]),
             f"成员身份不符或未提高版本 {name}",
         )
-    rev = install(members, work / "root", sorted(pins))
+    batch = assemble(work, docs, paths, members, revision, development_revision)
+    evidence = {"kind": "development", "base": base, "replacements": records}
+    return validate(batch, work, sha(batch / "release" / PLAN), evidence)
+
+
+def assemble(work, docs, paths, members, revision, development_revision):
+    """先装入十个成员生成精确锁，再仅按组合请求安装到另一空根。"""
+    rev = install(members, work / "root", sorted(paths))
     assemble_release(
         work / "root",
         "ghrah",
@@ -346,5 +361,4 @@ def derive(source, base, revision, replacements, work, *, development_revision=N
     index = build_index(batch / "index", [*paths.values(), profile])
     rev = install(index, work / "profile-root", ["ghrah"])
     assemble_release(work / "profile-root", "ghrah", batch / "release", revision=rev)
-    evidence = {"kind": "development", "base": base, "replacements": records}
-    return validate(batch, work, sha(batch / "release" / PLAN), evidence)
+    return batch

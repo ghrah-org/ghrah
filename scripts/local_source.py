@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""管理 Linux 本地累计目录源。活动 index.json 是唯一提交点。"""
+"""管理本机的累计目录源。活动 index.json 是唯一提交点。"""
 
 import argparse
-import fcntl
 import json
 import os
 import shutil
@@ -21,14 +20,35 @@ from mei.index import Index, build_index, location
 from scripts import local_batch as batch
 from scripts.build import require, sha, write
 from scripts.local_batch import EXECUTION, PLAN, digest, directory, regular
-from scripts.verify_package_releases import read
+from scripts.verify_package_releases import TARGETS, read
 
 MARK = ".ghrah-local-source"
-FORMAT = b"ghrah-local-source/1 linux-x86_64-gnu unstable\n"
+FORMAT = f"ghrah-local-source/1 {EXECUTION} unstable\n".encode()
 FILES = (*batch.DOCUMENTS, "index.json", "origin.json")
 
 
+@contextmanager
+def source_lock(path, *, shared=False):
+    if os.name == "nt":
+        from ghrah_toolchain.locks import source_lock as windows_lock
+
+        with windows_lock(path, shared=shared):
+            yield
+        return
+    # 保留已有 Linux 工具 wheel 和目录锁协议。
+    import fcntl
+
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def sync_dir(path):
+    if os.name == "nt":
+        return
     fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -37,18 +57,16 @@ def sync_dir(path):
 
 
 def freeze(path):
-    path.chmod(0o444)
-    with path.open("rb") as file:
+    with path.open("r+b" if os.name == "nt" else "rb") as file:
         os.fsync(file.fileno())
+    path.chmod(0o444)
 
 
 @contextmanager
 def writer(root):
     root.mkdir(parents=True, exist_ok=True)
     directory(root)
-    fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with source_lock(root):
         marker = root / MARK
         if not marker.exists():
             require(not any(root.iterdir()), "拒绝接管已有目录，请新建独立的本地源")
@@ -63,8 +81,6 @@ def writer(root):
         sync_dir(root)
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as temp:
             yield Path(temp)
-    finally:
-        os.close(fd)
 
 
 def profiles(index):
@@ -167,7 +183,13 @@ def snapshot(root):
         require(files(folder) == event["files"], f"组合伴随材料损坏 {key}")
         plan = read(folder / PLAN)
         assembly = plan["assembly"]
-        require(assembly["profile"]["sha256"] == key, f"组合计划不符 {key}")
+        require(
+            assembly["profile"]["sha256"] == key
+            and assembly["snapshot_target"] == EXECUTION
+            and assembly["target"] == plan["target"] == TARGETS[batch.TARGET]
+            and assembly["lock"] == read(folder / "distribution-lock.json"),
+            f"组合计划不符 {key}",
+        )
         locks[key] = {r["id"]: r["sha256"] for r in assembly["lock"]["members"]}
     require(locks.keys() == profiles(index).keys(), "发行计划与当前索引不符")
     default = check_selection(index, locks)
@@ -222,7 +244,18 @@ def store_dir(staged, dest):
 
 def activate(root, pending):
     freeze(pending)
-    os.replace(pending, root / "index.json")
+    dest = root / "index.json"
+    if os.name == "nt" and dest.exists():
+        # Windows 拒绝替换只读文件，不能为其他硬链接修改属性。
+        require(regular(dest).stat().st_nlink == 1, "活动索引不能为硬链接")
+        dest.chmod(0o600)
+        try:
+            os.replace(pending, dest)
+        except BaseException:
+            dest.chmod(0o444)
+            raise
+    else:
+        os.replace(pending, dest)
     sync_dir(root)
 
 
@@ -233,7 +266,10 @@ def commit(root, work, index, event, docs):
         if not dest.exists() and not dest.is_symlink():
             blob = index.root / "pool" / name
             freeze(blob)
-            os.link(blob, dest)
+            if os.name == "nt":
+                blob.rename(dest)
+            else:
+                os.link(blob, dest)
         require(sha(regular(dest)) == key, f"归档冲突 {key}")
     sync_dir(root / "pool")
     if docs:
@@ -244,6 +280,9 @@ def commit(root, work, index, event, docs):
     shutil.copyfile(pending, record / "index.json")
     write(record / "record.json", event)
     store_dir(record, root / "history" / index.digest)
+    pointer = root / "index.json"
+    previous = sha(regular(pointer)) if pointer.exists() else None
+    require(previous == event["previous"], "提交前活动索引已变化")
     activate(root, pending)
 
 
@@ -252,8 +291,9 @@ def prepare(old, work, archives, yanked):
     if old:
         (path / "pool").mkdir(parents=True)
         shutil.copyfile(old.root / "index.json", path / "index.json")
+        copy = shutil.copyfile if os.name == "nt" else os.link
         for row in old.entries:
-            os.link(old.archive(row), path / location(row))
+            copy(old.archive(row), path / location(row))
     index = build_index(path, archives, yank=tuple(yanked))
     check_target(index, EXECUTION)
     if old:
@@ -413,7 +453,11 @@ def main():
         elif args.action in ("fetch", "apply"):
             result = local_upgrade.execute(args)
         else:
-            result = describe(args.source) if args.action == "list" else publish(args)
+            if args.action == "list":
+                with source_lock(args.source, shared=True):
+                    result = describe(args.source)
+            else:
+                result = publish(args)
     except (
         MeiError,
         OSError,

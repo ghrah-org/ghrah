@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """从本地累计源选定两代原包，预览和换代共同使用工具链的精确重放。"""
 
-import fcntl
 import hashlib
 import json
-import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,7 +23,7 @@ from scripts.local_batch import (
     regular,
     revision_text,
 )
-from scripts.local_source import profiles, snapshot
+from scripts.local_source import profiles, snapshot, source_lock
 from scripts.verify_package_releases import read
 
 LIFETIME = 24 * 3600
@@ -51,12 +49,8 @@ BOUND = (
 def locked_source(path):
     """与发布者的写锁互斥，直到本次操作返回。"""
     root = directory(path.expanduser()).resolve()
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH)
+    with source_lock(root, shared=True):
         yield root
-    finally:
-        os.close(fd)
 
 
 def layout_for(name):

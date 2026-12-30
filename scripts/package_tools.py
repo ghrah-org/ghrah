@@ -44,7 +44,7 @@ def revised_packages(work, definitions, inputs, revisions, target):
     return write_batch(work / "stage/packages", work / "revised")["archives"]
 
 
-def indexes(work, config):
+def indexes(work, config, *, target="linux-x86_64"):
     out = work / "candidate"
     definitions, inputs = {}, {}
     for name in ("mei", "ghrah-toolchain"):
@@ -53,7 +53,7 @@ def indexes(work, config):
         (wheel,) = (out / "tools").glob(name.replace("-", "_") + "-*.whl")
         inputs[name] = [(f"lib/{name}/{wheel.name}", wheel)]
     revisions = json.loads((work / "admin.json").read_bytes())
-    archives = revised_packages(work, definitions, inputs, revisions, "linux-x86_64")
+    archives = revised_packages(work, definitions, inputs, revisions, target)
     # 只允许项目服务增加发行仓明确批准的工作区资源，保留其余资源约束。
     layout = work / "selection/packages.toml"
     document = tomlkit.parse(layout.read_text())

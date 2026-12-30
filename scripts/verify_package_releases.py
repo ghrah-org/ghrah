@@ -143,7 +143,9 @@ def inspect(folder, target, pin, *, index_root=None):
         and plan["schema"] == 3
         and plan["id"] == profile["id"] == "ghrah"
         and plan["version"] == profile["version"]
-        and plan["target"] == assembly["target"] == TARGETS[target],
+        and plan["target"] == assembly["target"] == TARGETS[target]
+        and assembly["snapshot_target"]
+        == ("linux-x86_64-gnu" if target == "linux-x86_64" else target),
         "运行计划目标不符",
     )
     require(
