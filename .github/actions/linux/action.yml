@@ -21,4 +21,4 @@ runs:
       shell: bash
       run: |
         sudo apt-get install -y "$PWD/$BASE/candidate/linux-x86_64/"*.deb
-        bash .github/actions/source/log.sh python3.15 -IB tests/verify_linux.py /opt/ghrah-desktop
+        bash .github/actions/source/log.sh python3.15 -IB tests/verify_linux.py /opt/ghrah-desktop --require-core-bytecode

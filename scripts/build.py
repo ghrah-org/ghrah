@@ -331,6 +331,8 @@ def export_desktop(
             ROOT / "scripts/legacy_linux.py",
             "--product",
             product,
+            "--version",
+            version,
         ]
     else:
         command = [*export, "bundle", "--target", "tauri"]

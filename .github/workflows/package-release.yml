@@ -16,7 +16,7 @@ env:
   RUSTUP_TOOLCHAIN: '1.99.1'
   CARGO_BUILD_JOBS: '4'
   BASE: .build/ci-run
-  RELEASE_DATE: '2026.12.28'
+  RELEASE_DATE: '2026.12.30'
 
 defaults:
   run:

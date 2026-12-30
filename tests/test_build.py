@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import build
+from scripts import build, legacy_linux
 
 
 class BuildTests(unittest.TestCase):
@@ -19,6 +19,35 @@ class BuildTests(unittest.TestCase):
 
     def test_selected_layout(self):
         self.assertEqual(build.declaration(self.layout, self.config), {"ghrah-core"})
+
+    def test_legacy_linux_compiles_services_only_in_new_media(self):
+        source = self.root / "runtime.py"
+        target = self.root / "packaged.py"
+        original = b'env = dict(\n        UV_LINK_MODE="copy",\n)\n'
+        source.write_bytes(original)
+        legacy_linux.copy_runtime(source, target, "2026.12.28")
+        self.assertEqual(target.read_bytes(), original)
+        legacy_linux.copy_runtime(source, target, "2026.12.30")
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(
+            target.read_bytes(),
+            original.replace(b")\n", b'        UV_COMPILE_BYTECODE="1",\n)\n'),
+        )
+
+    def test_legacy_linux_rejects_changed_install_environment(self):
+        source = self.root / "runtime.py"
+        target = self.root / "packaged.py"
+        anchor = b'        UV_LINK_MODE="copy",\n'
+        for content in (
+            b"",
+            anchor * 2,
+            anchor + b'        UV_COMPILE_BYTECODE="0",\n',
+        ):
+            with self.subTest(content=content):
+                source.write_bytes(content)
+                with self.assertRaisesRegex(ValueError, "预编译"):
+                    legacy_linux.copy_runtime(source, target, "2026.12.30")
+                self.assertFalse(target.exists())
 
     def test_example_with_same_members(self):
         self.layout.write_text(

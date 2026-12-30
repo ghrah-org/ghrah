@@ -9,8 +9,27 @@ import shutil
 from pathlib import Path
 
 
+def copy_runtime(source, target, version):
+    """仅调整新版 Linux 系统包内的安装环境，保留旧日期的复建路径。"""
+    if version < "2026.12.30":
+        shutil.copy2(source, target)
+        return
+
+    # r9 的工具链不会预编译服务依赖。让离线 uv 在安装代发布前完成，
+    # 避免首次导入占用内核等待服务登记的两秒。外部 UV_* 已由入口过滤。
+    content = source.read_bytes()
+    anchor = b'        UV_LINK_MODE="copy",\n'
+    if content.count(anchor) != 1 or b"UV_COMPILE_BYTECODE" in content:
+        raise ValueError("旧版桌面安装环境已变化，请复核预编译设置")
+    target.write_bytes(
+        content.replace(anchor, anchor + b'        UV_COMPILE_BYTECODE="1",\n')
+    )
+    shutil.copymode(source, target)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", required=True)
     for name in ("product", "host", "release", "tools", "wheels", "uv", "out"):
         parser.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args()
@@ -26,8 +45,8 @@ def main():
     old["_offline"](root, args.wheels)
     for lock in (root / "python").glob("*/lib/python*/site-packages/.lock"):
         lock.unlink()
-    for name in ("runtime.py", "ghrah-desktop"):
-        shutil.copy2(scripts / name, root)
+    copy_runtime(scripts / "runtime.py", root / "runtime.py", args.version)
+    shutil.copy2(scripts / "ghrah-desktop", root)
     shutil.copy2(args.product / "LICENSE", root)
     files = {}
     links = {}

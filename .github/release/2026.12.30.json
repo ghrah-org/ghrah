@@ -1,0 +1,52 @@
+{
+  "tag": "2026.12.30",
+  "version": "0.3.0-alpha.1",
+  "revision": 9,
+  "sources": {
+    "ghrah-monorepo": "80264c45b65b25bce60fd081014a4ed370fe25e2",
+    "mei": "61c820d38d61c657de0f334f64fdad51dd3f27ad",
+    "ghrah-toolchain": "3bbe8d7e2243cf6827835146e13f2d649c4b74a9"
+  },
+  "members": {
+    "agentconf-settings-web": [
+      "0.3.0-alpha.0",
+      3
+    ],
+    "core-ability-web": [
+      "0.3.0-alpha.0",
+      3
+    ],
+    "ghrah-agentconf-client": [
+      "0.3.0-alpha.0",
+      3
+    ],
+    "ghrah-core": [
+      "0.3.0-alpha.0",
+      4
+    ],
+    "ghrah-kernel": [
+      "0.1.0-alpha.0",
+      4
+    ],
+    "ghrah-observer": [
+      "0.3.0-alpha.0",
+      4
+    ],
+    "ghrah-observer-backend": [
+      "0.1.0-alpha.0",
+      6
+    ],
+    "ghrah-service-manager": [
+      "0.1.0-alpha.0",
+      5
+    ],
+    "ghrah-subject": [
+      "0.3.0-alpha.0",
+      4
+    ],
+    "subject-project-web": [
+      "0.3.0-alpha.0",
+      4
+    ]
+  }
+}

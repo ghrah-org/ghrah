@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """从系统包的程序目录验证冷启动、重开与停机。"""
 
+import argparse
 import json
 import re
 import subprocess
-import sys
 import tempfile
 from contextlib import contextmanager
+from importlib.util import cache_from_source
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
@@ -110,7 +111,7 @@ def desktop(run, root, data):
         stop()
 
 
-def verify(root, tmp_path):
+def verify(root, tmp_path, *, require_core_bytecode=False):
     assert (root / "system-package").read_text() == "ghrah-desktop\n"
     assert not (root / "webkit").exists()
     assert not (root / "register.py").exists()
@@ -124,6 +125,14 @@ def verify(root, tmp_path):
     base = data / "ghrah-observer-desktop"
     launcher = root / "ghrah-desktop"
     current = base / "state/instances/desktop/current"
+    if require_core_bytecode:
+        # 在首次 open 前检查，防止把启动时生成的缓存当作安装成果。
+        module = (
+            current
+            / "env/.venv/lib/python3.15/site-packages/ghrah/project_runtime/core_management.py"
+        )
+        if not module.is_file() or not Path(cache_from_source(str(module))).is_file():
+            raise RuntimeError("安装代缺少 Core 入口的预编译字节码")
     original = current.lstat()
     assert (current / "env/.venv/bin/python").resolve().is_relative_to(root / "python")
     assert json.loads(run(launcher, "--status"))["data"]["state"] == "stopped"
@@ -146,5 +155,13 @@ def verify(root, tmp_path):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--require-core-bytecode", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        verify(Path(sys.argv[1]).resolve(strict=True), Path(folder))
+        verify(
+            args.root.resolve(strict=True),
+            Path(folder),
+            require_core_bytecode=args.require_core_bytecode,
+        )
