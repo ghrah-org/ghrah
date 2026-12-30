@@ -6,6 +6,7 @@ import platform
 import shutil
 import sys
 import tempfile
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -20,6 +21,76 @@ REQUIREMENTS = LAYOUT.with_name("runtime-requirements.txt")
 BASELINE = LAYOUT.with_name("r31.toml")
 LOCKS = (LOCK, BASELINE, LAYOUT, MEMBERS, REQUIREMENTS, build.WHEELS, windows.WHEELS)
 ADMIN = {"mei", "ghrah-toolchain"}
+
+
+def service_actions(work, package, service, scheme):
+    """按本批实际制品的服务声明判断可用动作。"""
+    root = work / "parts" / package / "packages" / package / "data"
+    definition = tomllib.loads((root / "services" / f"{service}.toml").read_text())
+    require(definition["id"] == service, "候选服务身份不符")
+    return set(definition["schemes"][scheme]["actions"])
+
+
+def grant_directory_picker(work, config):
+    """只给有工作区切换入口的 Subject 提供目录选择，不授予文件访问。"""
+    if config.get("personal_directory_picker") is not True:
+        return
+    actions = service_actions(work, "ghrah-subject", "subject", "project")
+    if not {"personal_chat_workspaces", "personal_chat_switch"} <= actions:
+        return
+    layout = work / "selection" / LAYOUT.name
+    original = layout.read_text()
+    expected = tomllib.loads(original)
+    observer = expected["settings"]["observer"]
+    if "desktop_directory_pickers" in observer:
+        require(
+            observer["desktop_directory_pickers"] == ["subject"],
+            "目录选择声明与候选不符",
+        )
+        return
+    observer["desktop_directory_pickers"] = ["subject"]
+    header = "[settings.observer]\n"
+    updated = original.replace(
+        header, header + 'desktop_directory_pickers = ["subject"]\n', 1
+    )
+    require(tomllib.loads(updated) == expected, "无法定位 Observer 目录选择声明")
+    layout.write_text(updated)
+
+
+def grant_personal_skill(work, config):
+    """只对具备私聊发送和能力成员管理的组合增加服务间授权，历史重建保持原布局。"""
+    if config.get("personal_skill_import") is not True:
+        return
+
+    required = {
+        "personal_chat_send",
+        "project_agent_ability_list",
+        "project_agent_ability_update_members",
+    }
+    if not required <= service_actions(work, "ghrah-subject", "subject", "project"):
+        return
+    imports = ["import_begin", "import_append", "import_finish", "import_abort"]
+    require(
+        set(imports)
+        <= service_actions(work, "ghrah-core", "core-abilities", "ability"),
+        "默认助手缺少 Core 的完整 Skill 导入能力",
+    )
+    layout = work / "selection" / LAYOUT.name
+    original = layout.read_text()
+    access = tomllib.loads(original)["access"]
+    granted = {
+        action
+        for rule in access
+        if rule["subject"] == "subject" and rule["resource"] == "core-abilities"
+        for action in rule["actions"]
+    }
+    missing = [action for action in imports if action not in granted]
+    if missing:
+        layout.write_text(
+            original + '\n[[access]]\nsubject = "subject"\nresource = "core-abilities"\n'
+            f"actions = {json.dumps(missing)}\n"
+            'reason = "默认助手导入随包会议 Skill"\n'
+        )
 
 
 def validate(config, *, layout=None, members_lock=None):
@@ -270,6 +341,8 @@ def packages(work, config, wheels, ledger, *, distribution=None):
     selection.mkdir()
     shutil.copyfile(layout_file, selection / LAYOUT.name)
     write(selection / "origin.json", {"target": TARGET, "sources": config["sources"]})
+    grant_personal_skill(work, config)
+    grant_directory_picker(work, config)
     revisions = history.admin_revisions(work, config, ledger)
     write(work / "admin.json", revisions)
     run(
