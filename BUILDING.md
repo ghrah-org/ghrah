@@ -41,6 +41,31 @@ bash scripts/simulate-nightly.sh "$MIRRORS" "$WHEELS" "$REMOTE_OUT"
 
 [构建脚本](scripts/split_build.py)逐仓验签，对十个成员逐个调用所属仓的 mei 配方，检查制包回执中的源码和配方提交，再与修订 31 及已验收批次的包身份、归档摘要核对。新修订按本批实际交付生成组合锁，额外工作区资源须在发行仓允许的清单中。只要有一个提供方缺失、重复、同号异包或依赖无法共同安装，就停止本批。通过后从空根重放索引，编译宿主，在本批工作目录下分配临时空间，验证冷安装、启动、重复安装、重启、桌面更新中断恢复以及[回环模型首聊](tests/verify_nightly_chat.py)。不使用真实模型密钥。
 
+### 在 Windows 或 Linux 本机复建十个组件包
+
+在发行仓根目录运行 [原生制包入口](scripts/native_recipes.py)。它只生成本机的组件归档和回执，不建源、不安装、不发布。正式 Nightly 仍按下一节装配 Windows 整包。
+
+准备独立的 Python 3.15.2 环境，安装同批已核验的 mei wheel 和工具依赖。先验签来源提交，再将[配方映射](.github/nightly.toml)中的六仓按仓名放在同一目录下。每个检出须干净且已声明双目标。将六个仓名到完整提交哈希的 JSON 映射保存为 `commits.json`，例如其中一项为 `"ghrah-core": "<40 位提交哈希>"`。脚本检查固定提交和工作树，签名验证由取源方负责。
+
+Windows 使用普通权限交互会话、本地短路径和可用临时盘符。检出时用 `git -c core.autocrlf=false clone …` 保留提交换行。将独立工具目录放在 PATH 前面，目录中需有带运行库的 `python3.15.exe`、`uv.exe`、`node.exe` 和 `pnpm.exe`。已验证的版本分别为 3.15.2、0.13.9、26.13.1 和 12.21.0。使用 MXC 1.3.0 官方 x64 执行器。以下 PowerShell 示例中 `$python` 指向装有 mei 的解释器，`$work` 指向本次工作目录。
+
+```powershell
+& $python -B -m scripts.native_recipes --target windows-x86_64 `
+    --sources "$work\src" --commits "$work\commits.json" `
+    --executor "$work\wxc-exec.exe" --cache "$work\cache" --prepare --out "$work\result"
+if ($LASTEXITCODE -ne 0) { throw "原生制包失败" }
+```
+
+Linux x64 使用支持用户命名空间的 Bubblewrap 环境、独立的 `python3.15`、uv、Node 26、pnpm 12 及官方 `lxc-exec`。在装有 mei 的虚拟环境中执行。
+
+```sh
+python -B -m scripts.native_recipes --target linux-x86_64 \
+    --sources "$work/src" --commits "$work/commits.json" \
+    --executor "$work/lxc-exec" --cache "$work/cache" --prepare --out "$work/result"
+```
+
+首次指定 `--prepare`，用新缓存联网预热六份 Python 构建约束和四份前端锁。后续离线复建去掉该选项，复用相同平台的缓存。每次都选源码外的新输出目录。两轮均从提交经 MXC 离线制包并调用 `mei verify`，分别保留在 `first/<包名>/` 和 `repeat/<包名>/`。两轮回执及逐包原始摘要一致才写入 `verified.json`。每份 `build.json` 含工具版本、摘要和本机路径。不同平台的原生文件可能不同，同一身份下不能覆盖已发布归档。
+
 ### 同批构建 Windows x64
 
 Linux 验收完成后，在刚生成的干净检出内运行[独立仓 Windows 构建](scripts/nightly_windows.py)。本地需要[Windows 构建环境](#windows-x64-整包)，其中 `WINDOWS_DEPS` 是绝对路径。Windows 主机只接收核对过的配方、可移植成员、工具和依赖。装配完成后在 Linux 交叉编译并制作 NSIS 安装器。

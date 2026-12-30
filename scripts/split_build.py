@@ -250,10 +250,10 @@ def bootstrap(work, config, tools):
     return python
 
 
-def verify_record(record, name, commit, expected):
+def verify_record(record, name, commit, expected, *, target=TARGET):
     require(
         record["source_mode"] == "commit"
-        and record["target"] == TARGET
+        and record["target"] == target
         and set(record["sources"]) == {"main", "recipe"}
         and all(item["commit"] == commit for item in record["sources"].values())
         and set(record["archives"]) == {name},
@@ -267,8 +267,8 @@ def verify_record(record, name, commit, expected):
     return entry
 
 
-def verify_part(dest, name, commit, expected):
-    entry = verify_record(read(dest / "build.json"), name, commit, expected)
+def verify_part(dest, name, commit, expected, *, target=TARGET):
+    entry = verify_record(read(dest / "build.json"), name, commit, expected, target=target)
     file = dest / "archives" / entry["file"]
     require(
         file.name == entry["file"]
