@@ -321,6 +321,8 @@ def packages(work, config, wheels, ledger, *, distribution=None):
                 "recipe",
                 "build",
                 path,
+                "--target",
+                TARGET,
                 "--out",
                 dest,
                 cwd=work,

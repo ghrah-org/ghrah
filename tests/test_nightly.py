@@ -269,6 +269,29 @@ class NightlyTests(unittest.TestCase):
 
 
 class SplitTests(unittest.TestCase):
+    def test_linux_build_selects_target_for_multi_target_recipe(self):
+        split = nightly.split_build
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ),
+            patch.object(split.platform, "machine", return_value="x86_64"),
+            patch.object(sys, "platform", "linux"),
+            patch.object(build, "copy_wheels"),
+            patch.object(split, "bootstrap", return_value=sys.executable),
+            patch.object(split, "run", side_effect=StopIteration) as run,
+        ):
+            work = Path(folder).resolve()
+            (work / "ghrah-core").mkdir()
+            config = {
+                "python": split.platform.python_version(),
+                "recipes": {"ghrah-core": {"ghrah-core": "."}},
+            }
+            with self.assertRaises(StopIteration):
+                split.packages(work, config, work / "wheels", {})
+            args = run.call_args.args
+            self.assertEqual(args[4:7], ("mei", "recipe", "build"))
+            self.assertEqual(args[args.index("--target") + 1], "linux-x86_64")
+
     def test_all_ten_members_and_host_have_independent_sources(self):
         config = nightly.selection()["policy"]
         self.assertEqual(
