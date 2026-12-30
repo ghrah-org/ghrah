@@ -1,7 +1,9 @@
 """发行范围和制品完整性回归，不需要本机源码仓。"""
 
+import sys
 import tempfile
 import unittest
+from importlib.util import cache_from_source, source_hash
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,6 +35,19 @@ class BuildTests(unittest.TestCase):
             target.read_bytes(),
             original.replace(b")\n", b'        UV_COMPILE_BYTECODE="1",\n)\n'),
         )
+
+    @unittest.skipUnless(sys.platform == "linux", "需要 Linux 解释器")
+    def test_legacy_linux_base_bytecode_is_relocatable_and_checked(self):
+        (self.root / "bin").mkdir()
+        (self.root / "bin/python").symlink_to(sys.executable)
+        module = self.root / "python/example.py"
+        module.parent.mkdir()
+        module.write_bytes(b"value = 1\n")
+        legacy_linux.compile_base(self.root)
+        cached = Path(cache_from_source(str(module))).read_bytes()
+        self.assertEqual(int.from_bytes(cached[4:8], "little"), 3)
+        self.assertEqual(cached[8:16], source_hash(module.read_bytes()))
+        self.assertNotIn(str(self.root).encode(), cached)
 
     def test_legacy_linux_rejects_changed_install_environment(self):
         source = self.root / "runtime.py"

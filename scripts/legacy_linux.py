@@ -6,12 +6,36 @@ import json
 import platform
 import runpy
 import shutil
+import subprocess
 from pathlib import Path
+
+PRECOMPILE_FROM = "2026.12.30"
+
+
+def compile_base(root):
+    """系统安装目录只读，在生成清单前预编译基础解释器和管理工具。"""
+    base = root / "python"
+    subprocess.run(
+        [
+            root / "bin/python",
+            "-IBS",
+            "-m",
+            "compileall",
+            "-qf",
+            "--invalidation-mode=checked-hash",
+            "-s",
+            root,
+            "-e",
+            base,
+            base,
+        ],
+        check=True,
+    )
 
 
 def copy_runtime(source, target, version):
     """仅调整新版 Linux 系统包内的安装环境，保留旧日期的复建路径。"""
-    if version < "2026.12.30":
+    if version < PRECOMPILE_FROM:
         shutil.copy2(source, target)
         return
 
@@ -45,6 +69,8 @@ def main():
     old["_offline"](root, args.wheels)
     for lock in (root / "python").glob("*/lib/python*/site-packages/.lock"):
         lock.unlink()
+    if args.version >= PRECOMPILE_FROM:
+        compile_base(root)
     copy_runtime(scripts / "runtime.py", root / "runtime.py", args.version)
     shutil.copy2(scripts / "ghrah-desktop", root)
     shutil.copy2(args.product / "LICENSE", root)

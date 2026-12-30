@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 from contextlib import contextmanager
-from importlib.util import cache_from_source
+from importlib.util import MAGIC_NUMBER, cache_from_source, source_hash
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
@@ -111,7 +111,7 @@ def desktop(run, root, data):
         stop()
 
 
-def verify(root, tmp_path, *, require_core_bytecode=False):
+def verify(root, tmp_path, *, require_bytecode=False):
     assert (root / "system-package").read_text() == "ghrah-desktop\n"
     assert not (root / "webkit").exists()
     assert not (root / "register.py").exists()
@@ -121,11 +121,20 @@ def verify(root, tmp_path, *, require_core_bytecode=False):
     def run(*args):
         return subprocess.check_output(args, env=env, cwd=tmp_path, timeout=210)
 
+    if require_bytecode:
+        # 在运行随包解释器前核对标准库，避免可写测试目录掩盖缺件。
+        (source,) = (root / "python").glob("*/lib/python3.15/json/__init__.py")
+        cache = Path(cache_from_source(str(source)))
+        header = (
+            MAGIC_NUMBER + (3).to_bytes(4, "little") + source_hash(source.read_bytes())
+        )
+        if not cache.is_file() or cache.read_bytes()[:16] != header:
+            raise RuntimeError("随包标准库缺少按源码哈希校验的预编译字节码")
     run(root / "ghrah-desktop", "--install")
     base = data / "ghrah-observer-desktop"
     launcher = root / "ghrah-desktop"
     current = base / "state/instances/desktop/current"
-    if require_core_bytecode:
+    if require_bytecode:
         # 在首次 open 前检查，防止把启动时生成的缓存当作安装成果。
         module = (
             current
@@ -157,11 +166,11 @@ def verify(root, tmp_path, *, require_core_bytecode=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--require-core-bytecode", action="store_true")
+    parser.add_argument("--require-bytecode", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         verify(
             args.root.resolve(strict=True),
             Path(folder),
-            require_core_bytecode=args.require_core_bytecode,
+            require_bytecode=args.require_bytecode,
         )
