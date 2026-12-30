@@ -44,6 +44,37 @@ def revised_packages(work, definitions, inputs, revisions, target):
     return write_batch(work / "stage/packages", work / "revised")["archives"]
 
 
+def select_agent_resources(work, config):
+    """按实际制品收录已批准的新增能力及完整图标组，缺少原有成员时停止。"""
+    layout = work / "selection/packages.toml"
+    text = layout.read_text()
+    document = tomlkit.parse(text)
+    for key, prefix, allowed in (
+        ("workspace-abilities", "abilities/workspace/", config["optional_workspace_members"]),
+        ("subject", "web/project/", config["subject_icons"]),
+    ):
+        resource = document["resources"][key]
+        package = resource["package"]
+        root = work / "parts" / package / "packages" / package / "control"
+        files = json.loads((root / "files.json").read_bytes())
+        members = {
+            f["path"][len(prefix) :] for f in files if f["path"].startswith(prefix)
+        }
+        required = set(resource["members"])
+        if not required <= members <= required.union(allowed):
+            raise ValueError(f"项目资源超出发行仓允许的范围 {key}")
+        if members == required:
+            continue
+        if key == "subject" and members - required != set(allowed):
+            raise ValueError("项目图标或许可不完整")
+        original = resource["members"].as_string()
+        resource["members"] = sorted(members)
+        text = text.replace(original, resource["members"].as_string(), 1)
+    if tomllib.loads(text) != document.unwrap():
+        raise ValueError("候选布局只能更新项目资源清单")
+    layout.write_text(text)
+
+
 def indexes(work, config):
     out = work / "candidate"
     definitions, inputs = {}, {}
@@ -54,33 +85,7 @@ def indexes(work, config):
         inputs[name] = [(f"lib/{name}/{wheel.name}", wheel)]
     revisions = json.loads((work / "admin.json").read_bytes())
     archives = revised_packages(work, definitions, inputs, revisions, "linux-x86_64")
-    # 只允许项目服务增加发行仓明确批准的工作区资源，保留其余资源约束。
-    layout = work / "selection/packages.toml"
-    document = tomlkit.parse(layout.read_text())
-    resource = document["resources"]["workspace-abilities"]
-    package = resource["package"]
-    root = work / "parts" / package / "packages" / package / "control"
-    files = json.loads((root / "files.json").read_bytes())
-    prefix = "abilities/workspace/"
-    members = sorted(
-        f["path"][len(prefix) :] for f in files if f["path"].startswith(prefix)
-    )
-    required = set(resource["members"])
-    if (
-        not required
-        <= set(members)
-        <= required.union(config["optional_workspace_members"])
-    ):
-        raise ValueError("项目服务工作区资源超出发行仓允许的范围")
-    if set(members) != required:
-        original = resource["members"].as_string()
-        resource["members"] = members
-        updated = layout.read_text().replace(
-            original, resource["members"].as_string(), 1
-        )
-        if tomllib.loads(updated) != document.unwrap():
-            raise ValueError("候选布局只能更新工作区资源清单")
-        layout.write_text(updated)
+    select_agent_resources(work, config)
     build_index(
         out / "admin", [work / "revised" / entry["file"] for entry in archives.values()]
     )

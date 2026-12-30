@@ -1,6 +1,9 @@
 # 每次新运行从各独立仓解析主线。修订 31 仅用于复建和已知归档对照。
 branch = "main"
-optional_workspace_members = ["fs/0.4.0/ability.yaml"]
+# 随实际 Subject 制品接入新版文件与 Shell 定义，保留待批调用所需的旧成员。
+optional_workspace_members = ["fs/0.4.0/ability.yaml", "shell/0.2.0/ability.yaml"]
+# 主线项目界面同时提供入口图标和许可。旧版没有这一组资源。
+subject_icons = ["icons/Fluent-MIT.txt", "icons/manifest.json", "icons/project.svg", "icons/room.svg"]
 # 仅给具备私聊发送和能力成员管理的 Subject 导入随包会议 Skill，不向模型发布导入操作。
 personal_skill_import = true
 # 只向支持会话工作区切换的 Subject 提供目录选择器，读写仍由用户逐次确认。

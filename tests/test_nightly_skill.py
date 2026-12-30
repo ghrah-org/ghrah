@@ -38,6 +38,25 @@ class PersonalSkillTests(unittest.TestCase):
             f'id = "{service}"\n[schemes.{scheme}]\nactions = {sorted(actions)!r}\n'
         )
 
+    def test_main_allows_versioned_shell_and_complete_agent_icons(self):
+        with patch.dict(os.environ, NIGHTLY_MODE="main"):
+            policy = nightly.selection()["policy"]
+        workspace = tomllib.loads(self.original.decode())["resources"]["workspace-abilities"]
+        self.assertIn("shell/ability.yaml", workspace["members"])
+        self.assertNotIn("shell/0.2.0/ability.yaml", workspace["members"])
+        self.assertCountEqual(
+            policy["optional_workspace_members"],
+            ["fs/0.4.0/ability.yaml", "shell/0.2.0/ability.yaml"],
+        )
+        self.assertCountEqual(
+            policy["subject_icons"],
+            ["icons/manifest.json", "icons/project.svg", "icons/room.svg", "icons/Fluent-MIT.txt"],
+        )
+        with patch.dict(os.environ, NIGHTLY_MODE="r31", GITHUB_EVENT_NAME="local"):
+            baseline = nightly.selection()["policy"]
+        self.assertNotIn("optional_workspace_members", baseline)
+        self.assertNotIn("subject_icons", baseline)
+
     def test_r31_and_pre_chat_layout_are_unchanged(self):
         with patch.dict(os.environ, NIGHTLY_MODE="r31", GITHUB_EVENT_NAME="local"):
             split_build.grant_personal_skill(self.work, nightly.selection()["policy"])
