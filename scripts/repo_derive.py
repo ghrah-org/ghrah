@@ -5,10 +5,11 @@ import argparse
 import json
 import sys
 import tempfile
-import tomllib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+
+import tomllib
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -22,7 +23,7 @@ from mei.recipe import load_recipe
 
 from scripts import local_source
 from scripts.build import require, sha
-from scripts.local_batch import PLAN, TARGET, digest, directory, regular
+from scripts.local_batch import PLAN, TARGET, check_executor, digest, directory, regular
 from scripts.local_upgrade import locked_source
 from scripts.split_build import LOCK
 from scripts.verify_package_releases import read
@@ -139,6 +140,16 @@ def content(archive):
 def derive(args):
     root = directory(args.source)
     trial = getattr(args, "trial", False)
+    wxc_exec = getattr(args, "wxc_exec", None)
+    for binary, target in (
+        (wxc_exec, "windows-x86_64"),
+        (args.lxc_exec, "linux-x86_64"),
+    ):
+        if binary is not None:
+            require(
+                target == TARGET and binary.is_absolute(),
+                f"需要 {TARGET} 本机执行器的绝对路径",
+            )
     selected = recipes(args.component, args.package, trial=trial)
     report = plan(root, selected, args.base, trial=trial)
     if args.dry_run:
@@ -161,14 +172,19 @@ def derive(args):
                 development=True,
                 development_revision=item["after"]["development_revision"],
                 lxc_exec=args.lxc_exec,
+                wxc_exec=wxc_exec,
             )
+            receipt = read(out / "build.json", result["build"]["receipt_sha256"])
+            check_executor(receipt, name)
+            if receipt["actions"]:
+                item["executor"] = receipt["executor"]
+            item["receipt_sha256"] = result["build"]["receipt_sha256"]
             entry = result["archives"][name]
             before = regular(root / "pool" / (item["before"]["sha256"] + ".ghpkg"))
             if content(before) == content(out / "archives" / entry["file"]):
                 item["after"] = item["before"]
                 continue
             item["after"]["sha256"] = entry["sha256"]
-            item["receipt_sha256"] = result["build"]["receipt_sha256"]
             replacements.append((out / "build.json", item["receipt_sha256"]))
         # 构建时不占用写锁。提交时由唯一写入入口在锁内复核完整索引。
         if replacements:
@@ -210,7 +226,9 @@ def main():
     parser.add_argument("--component", type=Path, required=True)
     parser.add_argument("--package", action="append", default=[])
     parser.add_argument("--base")
-    parser.add_argument("--lxc-exec", type=Path)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--lxc-exec", type=Path)
+    options.add_argument("--wxc-exec", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
         "--trial", action="store_true", help="为开发桌面选择组件输出并沿用源内基线"

@@ -32,6 +32,46 @@ class RevisionTests(unittest.TestCase):
             "revision": 5,
         }
 
+    def test_executor_target_before_selection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            args = SimpleNamespace(
+                source=root, lxc_exec=None, wxc_exec=root / "wxc-exec.exe"
+            )
+            with (
+                patch.object(repo_derive, "TARGET", "linux-x86_64"),
+                self.assertRaisesRegex(ValueError, "本机执行器"),
+            ):
+                repo_derive.derive(args)
+            args.wxc_exec = Path("wxc-exec.exe")
+            with (
+                patch.object(repo_derive, "TARGET", "windows-x86_64"),
+                self.assertRaisesRegex(ValueError, "绝对路径"),
+            ):
+                repo_derive.derive(args)
+
+    def test_native_executor_receipt(self):
+        from mei.recipe_wxc import executor_receipt
+
+        from scripts import local_batch
+
+        target = "windows-x86_64"
+        record = {
+            "host": target,
+            "target": target,
+            "actions": ["build"],
+            "executor": executor_receipt(),
+        }
+        with patch.object(local_batch, "TARGET", target):
+            local_batch.check_executor(record, WEB)
+            for change in (
+                {"host": "linux-x86_64-gnu"},
+                {"executor": None},
+                {"executor": dict(record["executor"], sha256="0" * 64)},
+            ):
+                with self.assertRaisesRegex(ValueError, "原生构建回执"):
+                    local_batch.check_executor(dict(record, **change), WEB)
+
     def test_numbers_are_per_identity_and_never_reuse_withdrawals(self):
         rows = [
             self.pin,

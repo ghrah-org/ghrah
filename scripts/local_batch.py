@@ -245,11 +245,24 @@ def install(index, root, names):
     return result["revision"]
 
 
+def check_executor(record, name):
+    """Windows 上带构建动作的开发包须来自匹配的本机隔离执行器。"""
+    if TARGET == windows.TARGET and record["actions"]:
+        from mei.recipe_wxc import executor_receipt
+
+        require(
+            record.get("host") == record["target"] == TARGET
+            and record.get("executor") == executor_receipt(),
+            f"Windows 原生构建回执不符 {name}",
+        )
+
+
 def development_receipt(record, name, expected):
     """工作树回执只进入开发组合，保留源码及配方快照摘要。"""
     from mei.entity.revision import check_development_revision
     from mei.inputs import input_digest
 
+    check_executor(record, name)
     number = record.get("development_revision")
     check_development_revision(number)
     sources = record["sources"]

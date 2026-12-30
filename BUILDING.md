@@ -240,6 +240,14 @@ if ($LASTEXITCODE) { throw "空根重放失败" }
 
 Windows 的目录源读写按同一目录标识互斥。活动 `index.json` 最后切换，文件被占用时应先解除占用再重试。保留历史和按摘要存放的原件。测试请在独立客户端设置 `GHRAH_WINDOWS_SOURCE` 指向新源，运行 `python -B -m unittest discover -s tests -p test_native_source.py -v`，故障用例只操作临时副本。
 
+### 从 Windows 本地源迭代设置双包
+
+在普通权限 PowerShell 中用同批工具链的 `ghrah env init --env-dir $dev --from-repo "$work\source" --wheels "$deps\wheels" --builder $builder` 导入。这里 `$dev` 是独立的开发目录，`$builder` 指向本发行仓。安装和制包分别准备运行 wheel 与构建缓存。按工具链 README 中的「Windows 设置双包」准备原生工具和缓存。预热目标是 `%LOCALAPPDATA%\ghrah\Cache\dev-cache\<环境 ID>` 下的 `uv`、`pnpm\store` 和 `pnpm\meta`。原生十包初建的工作缓存布局不同，保留原目录供复验。
+
+在 `ghrah-agentconf-client` 仓根运行 `ghrah env deploy --env-dir $dev --dry-run` 预览，去掉 `--dry-run` 后按[配方映射](.github/nightly.toml)分别构建服务和页面。[派生脚本](scripts/repo_derive.py)核对带动作的 Windows 构建回执中的宿主、目标与官方 MXC 执行器，按包内容决定是否升开发修订。默认读取开发目录的 `tools\Scripts\wxc-exec.exe`，可给部署或发布命令传入 `--wxc-exec` 绝对路径。只改页面时服务和其余八个成员应保留原锁。发布仅写开发目录的项目源。
+
+单独执行 `ghrah env publish --env-dir $dev --json` 后保存 `data.publication.profile.sha256`。在新终端用同一环境查 `env status`，执行 `ghrah env update --env-dir $dev --profile-sha256 $hash` 应用或续办。源已推进时拒绝旧摘要，启动失败时保留日志和快照。
+
 ### 从 GitHub 主线直接建源
 
 在 Linux x86_64 GNU 上使用带 `repo create` 的开发版工具链，在受信的发行仓根目录执行。建源程序与公钥取自 `--builder`，发行清单、依赖锁和制包源码取自 GitHub。每个仓库只选择一次 `main`，验签后按对应提交构建。运行环境需有 Git、GnuPG、curl、uv、Node、pnpm 和远端 mei 所需的配方隔离工具。开发版命令和远端制成的管理包可能处于不同提交。
