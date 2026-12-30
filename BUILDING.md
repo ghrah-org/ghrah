@@ -159,16 +159,22 @@ ghrah-dev deploy
 - 工具链调用 `env init --from-github`，使用随包公钥验签发行仓和八个来源仓的主线提交。运行源、管理索引、构建报告、锁定的运行 wheel、独立 mei 和 trial 实例保存在 `ghrah/dev/default`。工具链自身和通过公开主线建出的管理包可以处于不同版本。
 - 联网预热与离线制包分开。按已验签的依赖锁下载并校验 wheel，将 uv 和 pnpm 构建缓存写入 `ghrah/dev-cache/<环境 ID>`，与后续 deploy 共用。新增依赖或清空构建缓存后需重新预热相应依赖。源码部署不要求日用实例或用户的原有缓存。
 
+### 只安装作者工具
+
+适用于含 `ghrah-toolchain 0.3.0a9` 的 Linux x86_64 开发预览包。先核验引导包摘要，在没有旧入口的用户目录执行 `python3 -IS ghrah-dev.pyz --tools-only`。首次仍需准备 Python、uv、开发工具与第三方依赖，已有完整缓存可设置 `UV_OFFLINE=1`。不拉取项目源码或创建实例。之后可离线执行 `ghrah-dev ability init demo.units --template mixed` 等作者命令。原有 `ghrah-dev start` 和 `deploy` 仍转给 `ghrah env`，需要桌面时用同一引导包省去该选项重新运行。请保留旧工具目录，切换时用相应目录下的 `tools/bin/ghrah`。
+
+工具链锁声明 `ghrah-ability-format` 时，从同批 Core 提交构建作者 wheel，按锁核对版本和 SHA-256，再与运行包内的静态模块逐文件比对。管理包与桌面基础环境携带该 wheel，运行实例不依赖它。候选 `tools/toolchain.json` 记录 `ability_format` 的来源、模块及归档摘要。旧组合沿用双工具回执。
+
 ### 维护者制作和验收引导包
 
-主线构建由 [Nightly 入口](.github/actions/nightly/run.sh)在制包后使用同批的管理工具环境跑测试。[开发包构建程序](scripts/nightly_devkit.py)核对候选回执、发行仓和工具提交，检查 `env init --from-github`、`env deploy` 和开发修订能力。复用 `candidate/tools` 的两个 wheel 和带哈希的依赖清单，避免重复构建。历史 r31 演练保留原有工具，不产出引导包。启用前应先让受信主线包含兼容的 mei 和 ghrah-toolchain，缺少开发命令会中止本次主线验收。
+主线构建由 [Nightly 入口](.github/actions/nightly/run.sh)在制包后使用同批的管理工具环境跑测试。[开发包构建程序](scripts/nightly_devkit.py)核对候选回执、发行仓和工具提交，检查 `env init --from-github`、`env deploy` 和开发修订能力。复用 `candidate/tools` 的工具 wheel 和带哈希的依赖清单，避免重复构建。历史 r31 演练保留原有工具，不产出引导包。启用前应先让受信主线包含兼容的 mei 和 ghrah-toolchain，缺少开发命令会中止本次主线验收。
 
-同一尝试的 `nightly-linux-运行号-尝试次数` 中，`nightly.json` 的 `devkit` 字段记录文件名、大小、SHA-256 和三项输入摘要。上传前核对包内原件及外层摘要，在解压目录运行 `jq -er '.devkit.sha256 + "  ghrah-dev.pyz"' nightly.json | sha256sum -c -` 可再核。即使不分发桌面安装器也保留开发制品。安装引导包时会重新验签当前主线，初装基线以环境中的 `sources/project/build-report.json` 为准。
+同一尝试的 `nightly-linux-运行号-尝试次数` 中，`nightly.json` 的 `devkit` 字段记录文件名、大小、SHA-256 和各项输入摘要。上传前核对包内原件及外层摘要，在解压目录运行 `jq -er '.devkit.sha256 + "  ghrah-dev.pyz"' nightly.json | sha256sum -c -` 可再核。即使不分发桌面安装器也保留开发制品。安装引导包时会重新验签当前主线，初装基线以环境中的 `sources/project/build-report.json` 为准。
 
-在受信发行仓下使用工具链开发环境中的 Python 3.15.2、platformdirs 4.14.5 和 uv。显式传入包含开发修订与开发环境命令的两个源码根。使用新的输出目录。制包会带入当前工作树，分发前应从审核过的干净检出复建并公布可信摘要。
+在受信发行仓下使用工具链开发环境中的 Python 3.15.2、platformdirs 4.14.5 和 uv。显式传入工具链、mei 和配套 Core 的源码根。使用新的输出目录。制包会带入当前工作树，分发前应从审核过的干净检出复建并公布可信摘要。
 
 ```sh
-python -IB scripts/make_devkit.py --toolchain "$TOOLCHAIN" --mei "$MEI" --out dist/devkit/ghrah-dev.pyz
+python -IB scripts/make_devkit.py --toolchain "$TOOLCHAIN" --mei "$MEI" --core "$CORE" --out dist/devkit/ghrah-dev.pyz
 (cd dist/devkit && sha256sum ghrah-dev.pyz > SHA256SUMS)
 python3 -IS tests/verify_dev_bootstrap.py dist/devkit/ghrah-dev.pyz
 ```

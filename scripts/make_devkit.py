@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import importlib.metadata
+import json
 import os
 import subprocess
 import sys
@@ -12,8 +13,15 @@ import zipfile
 from pathlib import Path
 from shutil import copyfile
 
+if __package__:
+    from . import ability_tools
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ability_tools
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILDER = (
+    "ability_tools",
     "build",
     "linux_packages",
     "local_batch",
@@ -62,7 +70,12 @@ def stage(folder):
     return payload
 
 
-def build_tools(payload, chain, mei):
+def build_tools(payload, chain, mei, core=None):
+    author = ability_tools.stage(chain, core, payload)
+    if author:
+        (payload / "ability-format.json").write_text(
+            json.dumps(author["ability_format"], sort_keys=True)
+        )
     for repo in (chain, mei):
         subprocess.run(
             [
@@ -93,6 +106,7 @@ def build_tools(payload, chain, mei):
             "--no-emit-project",
             "--no-emit-package",
             "mei",
+            *ability_tools.EXCLUDE,
             "-o",
             payload / "requirements.txt",
         ],
@@ -112,6 +126,35 @@ def pack(folder, out):
         with zipfile.ZipFile(wheel) as package:
             if entry not in package.namelist() or package.testzip() is not None:
                 raise ValueError(f"管理工具不支持开发部署或归档已损坏 {name}")
+    (tool,) = payload.glob("ghrah_toolchain-*.whl")
+    version = ability_tools.required_version(tool)
+    rules = list(payload.glob("ghrah_ability_format-*.whl"))
+    if version or rules:
+        if not version or rules != [
+            payload / f"ghrah_ability_format-{version}-py3-none-any.whl"
+        ]:
+            raise ValueError("开发引导包缺少匹配的作者规则")
+        receipt = payload / "ability-format.json"
+        if receipt.is_file():
+            author = json.loads(receipt.read_bytes())
+        else:
+            author = json.loads((payload / "toolchain.json").read_bytes())[
+                "ability_format"
+            ]
+        if (
+            author["version"] != version
+            or author["wheel"] != rules[0].name
+            or hashlib.sha256(rules[0].read_bytes()).hexdigest()
+            != author["wheel_sha256"]
+        ):
+            raise ValueError("作者规则与开发工具回执不符")
+        ability_tools.check_rules(rules[0], author)
+        with zipfile.ZipFile(rules[0]) as package:
+            if (
+                "ghrah_ability_format/authoring.py" not in package.namelist()
+                or package.testzip()
+            ):
+                raise ValueError("作者规则不完整")
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "x") as archive:
         for file in sorted(folder.rglob("*")):
@@ -126,6 +169,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", required=True, type=Path)
     parser.add_argument("--mei", required=True, type=Path)
+    parser.add_argument("--core", type=Path, help="作者规则对应的干净 Core 检出")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
@@ -134,6 +178,7 @@ def main():
             stage(folder),
             args.toolchain.resolve(strict=True),
             args.mei.resolve(strict=True),
+            args.core.resolve(strict=True) if args.core else None,
         )
         pack(folder, args.out)
 

@@ -91,6 +91,29 @@ class DevBootstrapTests(unittest.TestCase):
             [str(folder) + ":/usr/bin", "env", "deploy", "--component", "with space"],
         )
 
+        actual = subprocess.check_output(
+            [launcher, "ability", "build", "my path", "--check"], text=True
+        )
+        self.assertEqual(
+            actual.splitlines()[1:], ["ability", "build", "my path", "--check"]
+        )
+
+    def test_cached_tools_must_match_archive(self):
+        archive = self.root / "kit.pyz"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("payload/author.whl", b"data")
+        payload = self.root / "payload"
+        payload.mkdir()
+        wheel = payload / "author.whl"
+        wheel.write_bytes(b"data")
+        bootstrap.verify_payload(archive, payload)
+        wheel.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "内容已变化"):
+            bootstrap.verify_payload(archive, payload)
+        (payload / "extra.whl").touch()
+        with self.assertRaisesRegex(ValueError, "集合已变化"):
+            bootstrap.verify_payload(archive, payload)
+
     def test_matching_actions_locks(self):
         workflow = (
             Path(__file__).resolve().parents[1]

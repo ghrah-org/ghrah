@@ -8,7 +8,7 @@ from pathlib import Path
 from shutil import copyfile
 from zipfile import ZipFile
 
-from scripts import make_devkit
+from scripts import ability_tools, make_devkit
 from scripts.build import ROOT, read, require, sha
 
 NAME = "ghrah-dev.pyz"
@@ -49,6 +49,21 @@ def inputs(base, batch):
             f"工具来源或摘要不符 {repo}",
         )
         files.append(wheel)
+    version = ability_tools.required_version(files[1])
+    author = record.get("ability_format")
+    if version or author:
+        require(
+            author
+            and version
+            and author["version"] == version
+            and author["commit"] == batch["sources"]["ghrah-core"]
+            and author["wheel"] == f"ghrah_ability_format-{version}-py3-none-any.whl",
+            "作者规则与选源或工具链不符",
+        )
+        wheel = checked(author["wheel"])
+        require(sha(wheel) == author["wheel_sha256"], "作者规则摘要不符")
+        ability_tools.check_rules(wheel, author)
+        files.extend([wheel, checked("toolchain.json")])
     return files
 
 
